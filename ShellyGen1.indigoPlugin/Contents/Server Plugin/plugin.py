@@ -3,10 +3,12 @@
 # Filename:    plugin.py
 # Description: Shelly Gen 1 device integration for Indigo
 #              Supports: Shelly 1 relay (on/off + pulse), Shelly UNI ADC voltage
-# Author:      CliveS & Claude Fable 5.1; Claude Opus 5.5 (1.5.2 - 1.7.0)
-# Date:        27-09-2026
-# Version:     1.7.0
+# Author:      CliveS & Claude Fable 5.1; Claude Opus 5.5 (1.5.2 - 1.7.1)
+# Date:        03-12-2026
+# Version:     1.7.1
 #
+# v1.7.1 (03-12-2026): Send Status Request on a UNI (and any other device) is
+#   handled by actionControlUniversal, which did not exist.
 # v1.7.0 (27-09-2026): A DEAD SHELLY KEEPS ITS ERROR STATE. Indigo's state writes
 # clear a device's error unless passed clearErrorState=False. A push, or the
 # reply to a command, wiped "unreachable" while the failure count stood past the
@@ -815,6 +817,17 @@ class Plugin(indigo.PluginBase):
             self._update_device(dev)
         else:
             log(f"{dev.name}: unsupported sensor action {action.sensorAction}", level="WARNING")
+
+    def actionControlUniversal(self, action, dev, callerWaitingForResult=None):
+        # Send Status Request and Energy Update reach every device type through here.
+        # Without this method Indigo logged "plugin does not define method
+        # actionControlUniversal" (seen 02-12-2026, when the Qashqai UNI came back).
+        if action.deviceAction in (indigo.kUniversalAction.RequestStatus,
+                                   indigo.kUniversalAction.EnergyUpdate):
+            self._update_device(dev)
+        else:
+            log(f"{dev.name}: that action is not supported on a Shelly Gen 1 device "
+                f"({action.deviceAction})", level="WARNING")
 
     def actionControlDevice(self, action, dev, callerWaitingForResult):
         ip = dev.pluginProps.get("ip_address", "").strip()

@@ -7,6 +7,10 @@ nav_order: 9
 
 The newest version is at the top.
 
+## 1.7.1 — 3 December 2026
+
+Send Status Request now works on a Shelly UNI. Indigo sends it through a route the plugin did not handle, so the Event Log said the plugin "does not define method actionControlUniversal" and nothing was asked of the Shelly. It now reads the device straight away, as it already did for a relay.
+
 ## 1.7.0 — 27 September 2026
 
 - **A Shelly that has stopped answering stays marked unreachable** until the plugin has checked it and had a proper answer. Before, switching the relay at the wall or from Indigo cleared the red mark, and if the Shelly then went quiet again it stayed clear, so Device Health Monitor and anything else watching for failed devices could miss a dead Shelly altogether.

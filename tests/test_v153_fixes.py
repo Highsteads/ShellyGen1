@@ -223,3 +223,31 @@ def test_last_update_carries_the_date(monkeypatch):
     p._update_adc(dev)
     stamp = next(k["value"] for k in dev.batches[0] if k["key"] == "lastUpdate")
     assert len(stamp) == 19 and stamp[2] == "-" and stamp[5] == "-"
+
+
+# 1.7.1: Send Status Request on a UNI went to actionControlUniversal, which did not exist
+# ("plugin does not define method actionControlUniversal", 02-12-2026).
+def _universal(monkeypatch):
+    monkeypatch.setattr(MOD.indigo, "kUniversalAction", types.SimpleNamespace(
+        Beep=0, EnergyUpdate=1, EnergyReset=2, RequestStatus=3), raising=False)
+
+
+@pytest.mark.parametrize("code", [3, 1])
+def test_universal_status_request_polls_the_device(monkeypatch, code):
+    _universal(monkeypatch)
+    p = plugin()
+    polled = []
+    p._update_device = lambda dev: polled.append(dev)
+    dev = Dev()
+    p.actionControlUniversal(types.SimpleNamespace(deviceAction=code), dev, None)
+    assert polled == [dev]
+
+
+def test_other_universal_actions_warn_and_do_nothing(monkeypatch):
+    _universal(monkeypatch)
+    p = plugin()
+    polled, lines = [], []
+    p._update_device = lambda dev: polled.append(dev)
+    monkeypatch.setattr(MOD, "log", lambda m, level="INFO": lines.append((level, m)))
+    p.actionControlUniversal(types.SimpleNamespace(deviceAction=0), Dev(), None)
+    assert polled == [] and lines and lines[0][0] == "WARNING"
