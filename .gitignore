@@ -18,6 +18,7 @@ ShellyGen1.indigoPlugin.zip
 
 # Claude Code context file — local only
 CLAUDE.md
+AGENTS.md
 
 # Secrets — never commit; only IndigoSecrets_example.py is published
 IndigoSecrets.py
