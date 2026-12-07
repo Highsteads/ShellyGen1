@@ -188,6 +188,8 @@ def test_a_mac_is_learned_then_held_to(monkeypatch, logged):
     monkeypatch.setattr(MOD.threading, "Thread", lambda target=None, args=(), daemon=None:
                         types.SimpleNamespace(start=lambda: None))
     dev = RelayDev(1, "Garage Strip Lights", ip="192.168.1.28")
+    # v1.8.0: props are written to the device as Indigo holds it now.
+    monkeypatch.setattr(MOD.indigo, "devices", _Devs([dev]))
     assert p._identity_ok(dev, "192.168.1.28", "AA:BB:CC:00:00:02") is True
     assert dev.pluginProps["mac_address"] == "AABBCC000002"
     assert p._identity_ok(dev, "192.168.1.28", "AABBCC000001") is False

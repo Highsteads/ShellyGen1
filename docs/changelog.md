@@ -13,7 +13,8 @@ The newest version is at the top.
 - **Two devices can share a Shelly** as long as they drive different relays. Two devices on the same relay of the same Shelly are still refused, so a copied device cannot end up switching the original's relay.
 - **Plugins → Shelly Gen 1 → Add Devices for Other Relays** makes a device for every relay that has none yet, in the same folder as the device you already have, named after it with "- Relay 2" and so on.
 - **Power and energy.** A relay with its own meter (Shelly 1PM, 1L, 2.5, 4Pro, Plug, Plug S) shows the watts it is drawing and the energy it has used in kWh, in Indigo's own power and energy display. A Shelly counts in watt-minutes and starts again from nought when it restarts, and the plugin turns that into a total that keeps going. **Reset Energy** in Indigo starts the total again from nought.
-- **Models I do not own** were built from Shelly's own documents. When you add one, the Event Log says so and asks you to report back. The [Your devices](devices.md) page lists what is proven.
+- **Models I do not own** were built from Shelly's own documents, and so was the UNI's second relay, which I have not yet switched from Indigo. When you add one, the Event Log says so and asks you to report back. The [Your devices](devices.md) page marks each one **Proven here**, **Proven by a user** or **Built from the documents, not yet proven**.
+- **Changes from an independent review before release.** Push addresses a device left on another relay are cleared and the Shelly is read back to prove it, so it is not rewritten at every check; an Energy Reset can no longer be undone by a reading taken at the same moment; two settings saved at once no longer lose one of them; and **Add Devices for Other Relays** says why when it makes nothing.
 
 ## 1.7.1 — 3 December 2026
 

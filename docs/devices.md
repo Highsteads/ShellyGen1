@@ -28,12 +28,15 @@ The first time the plugin sees a meter on a relay, the Event Log says the device
 
 ### Which models are proven
 
-I own a Shelly 1 and a Shelly UNI, so the other models were built from Shelly's own documents and have not been tried on the real thing yet. When you add a device for one of them, the Event Log says so and asks you to report back on the Indigo forum or on GitHub, so it can be marked as proven.
+I own a Shelly 1 and a Shelly UNI, and have switched only the UNI's first relay from Indigo, so everything else was built from Shelly's own documents and has not been tried on the real thing yet. When you add a device for one of them, the Event Log says so and asks you to report back on the Indigo forum or on GitHub, so it can be marked as proven.
+
+Each row carries one of three marks: **Proven here** (seen working on my own Shellys), **Proven by a user** (with the date of the report), or **Built from the documents, not yet proven**.
 
 | Your Shelly | Relays | Power and energy | Proven? |
 |---|---|---|---|
 | Shelly 1 | 1 | No, it has no meter | Proven here |
-| Shelly UNI | 2, plus its voltage input | No meter | Both relays read here, but switching the second relay from Indigo not yet seen |
+| Shelly UNI, relay 1 and its voltage input | 1 of 2 | No meter | Proven here |
+| Shelly UNI, relay 2 | 1 of 2 | No meter | Built from the documents, not yet proven |
 | Shelly 1PM, Shelly 1L | 1 | Yes | Built from the documents, not yet proven |
 | Shelly 2 | 2 | No: one meter for both relays | Built from the documents, not yet proven |
 | Shelly 2.5, in relay mode | 2 | Yes, each relay its own | Built from the documents, not yet proven |

@@ -267,11 +267,13 @@ def test_relay_0_keeps_the_old_push_url_and_others_name_their_relay():
 def test_push_is_set_up_in_the_relays_own_slot(monkeypatch, logged):
     """Slots as read off this house's UNI (07-12-2026): out_on_url and
     out_off_url at index 0 and index 1. A URL this device left in index 0 when
-    its relay setting changed is taken out; someone else's URL there stays."""
+    its relay setting changed is taken out; someone else's URL there stays,
+    and so does relay 0's own device's push URL (a plugin URL, not this one's)."""
     other = "http://192.168.1.50/somebody-else"
     stale = "http://192.168.1.9:8179/shellyG1?devId=2&ev=on"
+    first = "http://192.168.1.9:8179/shellyG1?devId=3&ev=on"
     actions = {"actions": {
-        "out_on_url": [{"index": 0, "enabled": True, "urls": [other, stale]},
+        "out_on_url": [{"index": 0, "enabled": True, "urls": [other, stale, first]},
                        {"index": 1, "enabled": False, "urls": []}],
         "out_off_url": [{"index": 0, "enabled": False, "urls": []},
                         {"index": 1, "enabled": False, "urls": []}]}}
@@ -292,7 +294,8 @@ def test_push_is_set_up_in_the_relays_own_slot(monkeypatch, logged):
                                                          "channel": "1"}))
     writes = [MOD.urllib.parse.parse_qs(u.split("?", 1)[1]) for u in sent]
     strip = [w for w in writes if w["index"] == ["0"]]
-    assert len(strip) == 1 and strip[0]["urls[]"] == [other], "ours out, theirs kept"
+    assert len(strip) == 1 and strip[0]["urls[]"] == [other, first], \
+        "ours out; someone else's and relay 1's own device's push URL kept"
     mine = [w for w in writes if w["index"] == ["1"]]
     assert sorted(w["name"][0] for w in mine) == ["out_off_url", "out_on_url"]
     assert all(w["urls[]"][0].endswith("&ch=1") and w["enabled"] == ["true"] for w in mine)
@@ -416,7 +419,8 @@ def test_a_taken_name_gets_a_number(monkeypatch):
 # ── a model not proven here asks for a report ────────────────────────────────
 
 @pytest.mark.parametrize("type_code, channel, asks", [
-    ("SHSW-1", "0", False), ("SHUNI-1", "0", False), ("SHUNI-1", "1", False),
+    # Relay 2 of the UNI is read here but not yet switched from Indigo, so it asks.
+    ("SHSW-1", "0", False), ("SHUNI-1", "0", False), ("SHUNI-1", "1", True),
     ("SHSW-25", "1", True), ("SHSW-44", "3", True), ("SHPLG-S", "0", True),
 ])
 def test_an_unproven_model_asks_for_a_report_once(monkeypatch, logged, type_code, channel, asks):
@@ -566,3 +570,198 @@ def test_the_voltage_input_reads_as_before(monkeypatch):
     p._update_adc(dev)
     assert [[k["key"] for k in b] for b in dev.batches] == [["onOffState", "voltage", "lastUpdate"]]
     assert dev.batches[0][1]["value"] == 12.24
+
+
+# ── review of 1.8.0: clearing a slot is proved, and written once ─────────────
+
+def _stubborn_shelly(monkeypatch, actions, honours_no_urls):
+    """A Shelly's /settings/actions. A write that carries no urls[] at all
+    leaves the list as it was unless `honours_no_urls`; one empty urls[]=
+    empties it (the form measured on a Shelly 1, 1.14.0). Replies carry the
+    slot as saved, as Gen 1 does."""
+    sent = []
+
+    def fake_get(url, timeout=None):
+        if url.endswith("/shelly"):
+            return json.dumps({"mac": "AABBCC0000A1"})
+        if url.endswith("/settings/actions"):
+            return json.dumps(actions)
+        sent.append(url)
+        query = url.split("?", 1)[1]
+        q = MOD.urllib.parse.parse_qs(query, keep_blank_values=True)
+        name, index = q["name"][0], int(q["index"][0])
+        slot = next(a for a in actions["actions"][name] if a["index"] == index)
+        if "urls[]" in q:
+            slot["urls"] = [MOD.urllib.parse.unquote(v) for v in q["urls[]"] if v]
+        elif honours_no_urls:
+            slot["urls"] = []
+        slot["enabled"] = q["enabled"] == ["true"]
+        return json.dumps({"actions": {name: [slot]}})
+    monkeypatch.setattr(MOD, "_http_get", fake_get)
+    return sent
+
+
+def _left_behind(dev_id=2):
+    return {"actions": {
+        "out_on_url": [{"index": 0, "enabled": True,
+                        "urls": [f"http://192.168.1.9:8179/shellyG1?devId={dev_id}&ev=on"]},
+                       {"index": 1, "enabled": False, "urls": []}],
+        "out_off_url": [{"index": 0, "enabled": False, "urls": []},
+                        {"index": 1, "enabled": False, "urls": []}]}}
+
+
+def test_a_slot_that_keeps_its_urls_is_cleared_with_the_empty_form(monkeypatch, logged):
+    actions = _left_behind()
+    sent = _stubborn_shelly(monkeypatch, actions, honours_no_urls=False)
+    dev = RelayDev(2, "UNI Relay 2", props={"mac_address": "AABBCC0000A1", "channel": "1"})
+    _p()._strip_from_other_relays(dev, "192.168.1.25", copy.deepcopy(actions)["actions"], 1)
+    assert len(sent) == 2
+    assert "urls[]" not in sent[0] and sent[1].endswith("&urls[]="), "plain first, then empty form"
+    assert actions["actions"]["out_on_url"][0]["urls"] == []
+
+
+def test_a_slot_cleared_by_the_first_write_is_not_written_again(monkeypatch, logged):
+    actions = _left_behind()
+    sent = _stubborn_shelly(monkeypatch, actions, honours_no_urls=True)
+    dev = RelayDev(2, "UNI Relay 2", props={"mac_address": "AABBCC0000A1", "channel": "1"})
+    _p()._strip_from_other_relays(dev, "192.168.1.25", copy.deepcopy(actions)["actions"], 1)
+    assert len(sent) == 1 and actions["actions"]["out_on_url"][0]["urls"] == []
+
+
+def test_a_clean_shelly_gets_no_writes_on_the_next_check(monkeypatch, logged):
+    """The start-up and six-hourly checks: once the slot is clear and ours are
+    in place, nothing is written."""
+    actions = _left_behind()
+    sent = _stubborn_shelly(monkeypatch, actions, honours_no_urls=False)
+    dev = RelayDev(2, "UNI Relay 2", props={"mac_address": "AABBCC0000A1", "channel": "1"})
+    _p()._ensure_push(dev)
+    assert sent, "the first check strips relay 1's slot and sets up relay 2's"
+    sent.clear()
+    _p()._ensure_push(dev)
+    assert sent == []
+
+
+def test_the_empty_form_never_takes_other_urls_with_it(monkeypatch, logged):
+    actions = _left_behind()
+    keep = "http://192.168.1.50/somebody-else"
+    actions["actions"]["out_on_url"][0]["urls"].append(keep)
+    sent = _stubborn_shelly(monkeypatch, actions, honours_no_urls=False)
+    # A Shelly that ignores the whole write: the URL stays, and so does theirs.
+    monkeypatch.setattr(MOD, "_http_get", lambda url, timeout=None: (
+        sent.append(url), json.dumps(actions))[1])
+    dev = RelayDev(2, "UNI Relay 2", props={"mac_address": "AABBCC0000A1", "channel": "1"})
+    _p()._strip_from_other_relays(dev, "192.168.1.25", copy.deepcopy(actions)["actions"], 1)
+    assert len(sent) == 1 and not sent[0].endswith("&urls[]=")
+
+
+def test_switching_push_off_uses_the_empty_form_when_needed(monkeypatch, logged):
+    actions = _left_behind(dev_id=1)
+    sent = _stubborn_shelly(monkeypatch, actions, honours_no_urls=False)
+    _p(push_enabled=False)._ensure_push(RelayDev(1, "Garage", props={"mac_address": "AABBCC0000A1"}))
+    assert len(sent) == 2 and sent[1].endswith("&urls[]=")
+    assert actions["actions"]["out_on_url"][0]["urls"] == []
+    assert any("no longer sends push updates" in m for _l, m in logged.lines)
+
+
+# ── review of 1.8.0: one writer of a device's props and energy at a time ────
+
+def test_an_energy_reset_during_a_poll_is_not_undone(monkeypatch, logged):
+    """A reset that lands between a poll reading the total and writing it had
+    its nought overwritten by the old total; the next reading then took that
+    as a Shelly restart and counted it twice."""
+    import threading as real_threading
+    import time as real_time
+    status = copy.deepcopy(PLUG_S_STATUS)
+    status["meters"][0]["total"] = 186000          # 3.1 kWh; the last reading was 3.0
+    dev = MeterDev(1, "Kettle Plug", props={"SupportsEnergyMeter": True,
+                                            "energy_base_kwh": "0.000000"})
+    dev.states.update(curEnergyLevel=0.0, accumEnergyTotal=3.0)
+    monkeypatch.setattr(MOD.indigo, "devices", _Devs([dev]))
+    monkeypatch.setattr(MOD.indigo, "kUniversalAction", types.SimpleNamespace(
+        RequestStatus="rs", EnergyUpdate="eu", EnergyReset="er"), raising=False)
+    p = _p()
+    p._fire_trigger = lambda *a: None
+    p._fetch_status = lambda d: copy.deepcopy(status)
+    read = real_threading.Event()
+    original = p._meter_states
+
+    def slow_meter_states(*a, **k):
+        kv = original(*a, **k)
+        read.set()
+        real_time.sleep(0.2)                        # the reset tries to land here
+        return kv
+    p._meter_states = slow_meter_states
+    poll = real_threading.Thread(target=p._update_relay, args=(dev,))
+    poll.start()
+    assert read.wait(2)
+    reset = real_threading.Thread(target=p.actionControlUniversal,
+                                  args=(types.SimpleNamespace(deviceAction="er"), dev))
+    reset.start()
+    poll.join(2)
+    reset.join(2)
+    assert dev.states["accumEnergyTotal"] == 0.0
+    p._meter_states = original
+    p._update_relay(dev)
+    assert dev.states["accumEnergyTotal"] == 0.0, \
+        "the reset zeroes the total the poll wrote (not 0.1), and is not undone (not 6.2)"
+
+
+class SlowPropsDev(RelayDev):
+    """Indigo's props write takes a moment; two writers at once both read the
+    old props, and the second write loses the first's change."""
+
+    def replacePluginPropsOnServer(self, props):
+        import time as real_time
+        real_time.sleep(0.05)
+        self.pluginProps = dict(props)
+
+
+def test_two_props_writers_at_once_keep_both_changes(monkeypatch, logged):
+    import threading as real_threading
+    dev = SlowPropsDev(1, "Landing", props={"channel": "1"})
+    monkeypatch.setattr(MOD.indigo, "devices", _Devs([dev]))
+    p = _p()
+    a = real_threading.Thread(target=p._update_props, args=(dev, {"shelly_type": "SHSW-25"}))
+    b = real_threading.Thread(target=p._enable_metering, args=(dev,))
+    a.start()
+    b.start()
+    a.join(2)
+    b.join(2)
+    assert dev.pluginProps["shelly_type"] == "SHSW-25"
+    assert dev.pluginProps["SupportsEnergyMeter"] is True and dev.pluginProps["channel"] == "1"
+
+
+def test_the_model_check_writes_onto_the_props_as_they_are_now(monkeypatch, logged):
+    """The start-up model check holds the device as it was when it began; a
+    poll may have switched metering on meanwhile."""
+    stale = RelayDev(1, "Kettle Plug", props={"mac_address": "AABBCC0000B1"})
+    now = RelayDev(1, "Kettle Plug", props={"mac_address": "AABBCC0000B1",
+                                            "SupportsEnergyMeter": True,
+                                            "energy_base_kwh": "2.000000"})
+    monkeypatch.setattr(MOD.indigo, "devices", _Devs([now]))
+    monkeypatch.setattr(MOD, "_http_get", lambda url, timeout=None:
+                        json.dumps({"type": "SHPLG-S", "mac": "AABBCC0000B1"}))
+    _p()._note_model(stale)
+    assert now.pluginProps["shelly_type"] == "SHPLG-S"
+    assert now.pluginProps["SupportsEnergyMeter"] is True
+    assert now.pluginProps["energy_base_kwh"] == "2.000000"
+
+
+# ── review of 1.8.0: the menu says why when it makes nothing ────────────────
+
+def test_the_menu_says_when_there_is_nothing_to_copy_from(monkeypatch, logged):
+    p, created = _menu(monkeypatch, [], {})
+    p._add_relay_devices()
+    assert created == []
+    assert len(logged.lines) == 1
+    assert "no Shelly relay devices to copy from" in logged.lines[0][1]
+    assert "already has a device" not in logged.lines[0][1]
+
+
+def test_the_menu_says_why_a_roller_shelly_gets_no_devices(monkeypatch, logged):
+    first = RelayDev(1, "Blind", ip="192.168.1.40")
+    p, created = _menu(monkeypatch, [first], {"192.168.1.40": ROLLER_STATUS})
+    p._add_relay_devices()
+    assert created == []
+    assert any("roller blind" in m and "192.168.1.40" in m for _l, m in logged.lines)
+    assert not any("already has a device" in m for _l, m in logged.lines)

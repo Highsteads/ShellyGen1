@@ -28,12 +28,13 @@ This plugin lets [Indigo](https://www.indigodomo.com) control the Shelly devices
 | **Shelly Relay (Gen 1)** | One relay of any Gen 1 Shelly with relays |
 | **Shelly UNI ADC (Gen 1)** | The voltage input on a Shelly UNI |
 
-I only own a Shelly 1 and a Shelly UNI, so the rest were built from Shelly's own documents and have not been proven on the real thing yet. When you add one, the plugin writes a line in the Event Log saying so, and I would be grateful to hear on the Indigo forum or here on GitHub whether it works, so I can mark it as proven.
+I only own a Shelly 1 and a Shelly UNI, and have switched only the UNI's first relay from Indigo, so everything else was built from Shelly's own documents and has not been proven on the real thing yet. When you add one, the plugin writes a line in the Event Log saying so, and I would be grateful to hear on the Indigo forum or here on GitHub whether it works, so I can mark it as proven.
 
 | Your Shelly | Relays | Power and energy | Proven? |
 |---|---|---|---|
 | Shelly 1 | 1 | No, it has no meter | Proven here |
-| Shelly UNI | 2, plus its voltage input | No meter | Both relays read here, but switching the second relay from Indigo not yet seen |
+| Shelly UNI, relay 1 and its voltage input | 1 of 2 | No meter | Proven here |
+| Shelly UNI, relay 2 | 1 of 2 | No meter | Built from the documents, not yet proven |
 | Shelly 1PM, Shelly 1L | 1 | Yes | Built from the documents, not yet proven |
 | Shelly 2 | 2 | No: it has one meter for both relays, so neither relay is given it | Built from the documents, not yet proven |
 | Shelly 2.5, in relay mode | 2 | Yes, each relay its own | Built from the documents, not yet proven |
