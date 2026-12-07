@@ -852,36 +852,85 @@ def _deaf_shelly(monkeypatch, actions):
     return sent
 
 
-def test_a_slot_that_will_not_clear_is_tried_once_then_left(monkeypatch, logged):
+def _strip(p, dev, actions, ch=1, ip="192.168.1.25"):
+    p._strip_from_other_relays(dev, ip, actions["actions"], ch)
+
+
+def _warnings(logged):
+    return [m for lvl, m in logged.lines if lvl == "WARNING"]
+
+
+def test_a_slot_that_will_not_clear_is_left_after_two_checks(monkeypatch, logged):
     actions = _left_behind()
     sent = _deaf_shelly(monkeypatch, actions)
     dev = RelayDev(2, "UNI Relay 2", props={"mac_address": "AABBCC0000A1", "channel": "1"})
     p = _p()
-    p._strip_from_other_relays(dev, "192.168.1.25", actions["actions"], 1)
+    _strip(p, dev, actions)
     assert len(sent) == 2, "the plain write, then the empty form"
-    warnings = [m for lvl, m in logged.lines if lvl == "WARNING"]
-    assert len(warnings) == 1
-    assert "would not let go" in warnings[0] and "devId=2" in warnings[0]
+    assert _warnings(logged) == [], "one refusal alone is not enough"
+    _strip(p, dev, actions)
+    assert len(sent) == 4
+    assert len(_warnings(logged)) == 1
+    assert "would not let go" in _warnings(logged)[0] and "devId=2 under" in _warnings(logged)[0]
     sent.clear()
-    p._strip_from_other_relays(dev, "192.168.1.25", actions["actions"], 1)
-    p._strip_from_other_relays(dev, "192.168.1.25", actions["actions"], 1)
-    assert sent == [] and len([1 for lvl, _m in logged.lines if lvl == "WARNING"]) == 1
+    _strip(p, dev, actions)
+    _strip(p, dev, actions)
+    assert sent == [] and len(_warnings(logged)) == 1
 
 
-def test_a_stuck_slot_is_tried_again_after_a_restart_or_a_new_setting(monkeypatch, logged):
+def test_one_refusal_then_a_clear_starts_the_count_again(monkeypatch, logged):
     actions = _left_behind()
-    sent = _deaf_shelly(monkeypatch, actions)
+    _deaf_shelly(monkeypatch, actions)
     dev = RelayDev(2, "UNI Relay 2", props={"mac_address": "AABBCC0000A1", "channel": "1"})
     p = _p()
-    p._strip_from_other_relays(dev, "192.168.1.25", actions["actions"], 1)
+    _strip(p, dev, actions)                         # refused once
+    _stubborn_shelly(monkeypatch, actions, honours_no_urls=True)
+    _strip(p, dev, actions)                         # cleared
+    assert p._slot_refusals == {}
+    actions["actions"]["out_on_url"][0]["urls"] = [
+        "http://192.168.1.9:8179/shellyG1?devId=2&ev=on"]
+    _deaf_shelly(monkeypatch, actions)
+    _strip(p, dev, actions)                         # refused once more
+    assert _warnings(logged) == []
+
+
+def _stuck(monkeypatch, dev, actions):
+    sent = _deaf_shelly(monkeypatch, actions)
+    p = _p()
+    _strip(p, dev, actions)
+    _strip(p, dev, actions)
     sent.clear()
-    _p()._strip_from_other_relays(dev, "192.168.1.25", actions["actions"], 1)
-    assert len(sent) == 2, "a restarted plugin tries again"
-    sent.clear()
+    _strip(p, dev, actions)
+    assert sent == [], "stuck: left alone"
+    return p, sent
+
+
+def test_a_stuck_slot_is_tried_again_after_a_restart(monkeypatch, logged):
+    actions = _left_behind()
+    dev = RelayDev(2, "UNI Relay 2", props={"mac_address": "AABBCC0000A1", "channel": "1"})
+    _, sent = _stuck(monkeypatch, dev, actions)
+    _strip(_p(), dev, actions)
+    assert len(sent) == 2
+
+
+def test_a_stuck_slot_is_tried_again_at_a_new_address(monkeypatch, logged):
+    actions = _left_behind()
+    dev = RelayDev(2, "UNI Relay 2", props={"mac_address": "AABBCC0000A1", "channel": "1"})
+    p, sent = _stuck(monkeypatch, dev, actions)
     moved = RelayDev(2, "UNI Relay 2", props={"mac_address": "AABBCC0000A1", "channel": "1",
                                               "ip_address": "192.168.1.26"})
-    p._strip_from_other_relays(moved, "192.168.1.26", actions["actions"], 1)
-    assert len(sent) == 2, "a new address is tried again"
+    _strip(p, moved, actions, ip="192.168.1.26")
+    assert len(sent) == 2
+
+
+def test_a_stuck_slot_is_tried_again_on_a_new_relay(monkeypatch, logged):
+    actions = _left_behind()
+    dev = RelayDev(2, "UNI Relay 2", props={"mac_address": "AABBCC0000A1", "channel": "1"})
+    p, sent = _stuck(monkeypatch, dev, actions)
+    other_relay = RelayDev(2, "UNI Relay 2", props={"mac_address": "AABBCC0000A1",
+                                                    "channel": "2"})
+    _strip(p, other_relay, actions, ch=2)
+    assert len(sent) == 2
 
 
 def test_switching_push_off_on_a_deaf_shelly_warns_once(monkeypatch, logged):
@@ -889,14 +938,39 @@ def test_switching_push_off_on_a_deaf_shelly_warns_once(monkeypatch, logged):
     sent = _deaf_shelly(monkeypatch, actions)
     p = _p(push_enabled=False)
     dev = RelayDev(1, "Garage", props={"mac_address": "AABBCC0000A1"})
-    p._ensure_push(dev)
-    p._ensure_push(dev)
-    assert len(sent) == 2
+    for _ in range(4):
+        p._ensure_push(dev)
+    assert len(sent) == 4, "two checks of two writes, then left alone"
     assert [lvl for lvl, _m in logged.lines] == ["WARNING"]
+    assert "devId=1 under" in logged.lines[0][1]
 
 
-def test_a_shelly_that_does_not_answer_is_not_marked_stuck(monkeypatch, logged):
+def test_the_warning_names_the_device_whose_address_was_kept(monkeypatch, logged):
+    """Switching push off clears every Indigo address in the slot, so the
+    one the Shelly kept may be another device's."""
+    actions = _left_behind(dev_id=7)
+    _deaf_shelly(monkeypatch, actions)
+    p = _p(push_enabled=False)
+    dev = RelayDev(1, "Garage", props={"mac_address": "AABBCC0000A1"})
+    p._ensure_push(dev)
+    p._ensure_push(dev)
+    (warning,) = _warnings(logged)
+    assert "devId=7 under" in warning and "devId=1" not in warning
+
+
+def test_the_warning_without_a_readable_id_names_no_id(monkeypatch, logged):
     actions = _left_behind()
+    actions["actions"]["out_on_url"][0]["urls"] = ["http://192.168.1.9:8179/shellyG1?ev=on"]
+    _deaf_shelly(monkeypatch, actions)
+    p = _p(push_enabled=False)
+    dev = RelayDev(1, "Garage", props={"mac_address": "AABBCC0000A1"})
+    p._ensure_push(dev)
+    p._ensure_push(dev)
+    (warning,) = _warnings(logged)
+    assert "delete the old Indigo address under Actions" in warning and "devId" not in warning
+
+
+def _silent(monkeypatch):
     sent = []
 
     def silent(url, timeout=None):
@@ -904,12 +978,68 @@ def test_a_shelly_that_does_not_answer_is_not_marked_stuck(monkeypatch, logged):
             sent.append(url)
         return None
     monkeypatch.setattr(MOD, "_http_get", silent)
+    return sent
+
+
+def test_a_shelly_that_does_not_answer_is_not_marked_stuck(monkeypatch, logged):
+    actions = _left_behind()
+    sent = _silent(monkeypatch)
     dev = RelayDev(2, "UNI Relay 2", props={"mac_address": "AABBCC0000A1", "channel": "1"})
     p = _p()
-    p._strip_from_other_relays(dev, "192.168.1.25", actions["actions"], 1)
-    p._strip_from_other_relays(dev, "192.168.1.25", actions["actions"], 1)
-    assert len(sent) == 4 and p._stuck_slots == set()
-    assert not [m for lvl, m in logged.lines if lvl == "WARNING"]
+    for _ in range(3):
+        _strip(p, dev, actions)
+    assert len(sent) == 6 and p._slot_refusals == {}
+    assert _warnings(logged) == []
+
+
+def test_a_shared_slot_on_a_shelly_that_does_not_answer_is_not_marked_stuck(monkeypatch, logged):
+    """The slot holds someone else's URL too, so only the plain write is sent;
+    no answer is not a refusal."""
+    actions = _left_behind()
+    actions["actions"]["out_on_url"][0]["urls"].append("http://192.168.1.50/somebody-else")
+    sent = _silent(monkeypatch)
+    dev = RelayDev(2, "UNI Relay 2", props={"mac_address": "AABBCC0000A1", "channel": "1"})
+    p = _p()
+    for _ in range(3):
+        _strip(p, dev, actions)
+    assert len(sent) == 3 and p._slot_refusals == {}
+    assert _warnings(logged) == []
+
+
+# ── third review of 1.8.0: the jobs after a reading always run ───────────────
+
+def test_a_failed_state_write_still_refreshes_the_state_list(monkeypatch, logged):
+    refreshed = []
+
+    class FailingDev(MeterDev):
+        def updateStatesOnServer(self, kv, triggerEvents=True, clearErrorState=True):
+            raise RuntimeError("server busy")
+
+        def stateListOrDisplayStateIdChanged(self):
+            refreshed.append(True)
+
+    dev = FailingDev(1, "Kettle Plug")
+    with pytest.raises(RuntimeError):
+        _poll(monkeypatch, _p(), dev, PLUG_S_STATUS)
+    assert dev.pluginProps["SupportsEnergyMeter"] is True
+    assert refreshed == [True]
+
+
+def test_one_failed_follow_up_does_not_stop_the_rest(monkeypatch, logged):
+    dev = RelayDev(1, "Garage Strip Lights")
+    dev.states.update(onOffState=False, lastChangedBy="Indigo")
+    p = _p()
+    fired = []
+
+    def broken_log(_m):
+        raise RuntimeError("log full")
+    p._log_activity = broken_log
+    monkeypatch.setattr(MOD.indigo, "devices", _Devs([dev]))
+    p._fetch_status = lambda d: {"relays": [{"ison": True, "source": "input"}]}
+    p._fire_trigger = lambda type_id, dev_id: fired.append(type_id)
+    p._update_relay(dev)
+    assert fired == ["switchedOutsideIndigo"]
+    assert any("log full" in m for m in _warnings(logged))
 
 
 def test_reading_a_slot_skips_entries_that_are_not_slots(monkeypatch):

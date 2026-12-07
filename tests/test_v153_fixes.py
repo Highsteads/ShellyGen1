@@ -42,7 +42,7 @@ def plugin():
     # v1.8.0 state
     p._channel_warned = set()
     p._dev_locks = {}
-    p._stuck_slots = set()
+    p._slot_refusals = {}
     return p
 
 

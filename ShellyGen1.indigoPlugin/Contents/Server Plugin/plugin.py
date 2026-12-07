@@ -408,6 +408,10 @@ MODEL_NAMES = {
 # here". Everything else is "Built from the documents, not yet proven" and
 # asks for a report when it is first seen. Relay 2 of the UNI is read here but
 # has not been switched from Indigo, so it is not in the set.
+# A push slot that keeps an old address at this many separate checks is left
+# alone until the plugin restarts (v1.8.0).
+STUCK_AFTER_REFUSALS = 2
+
 PROVEN_RELAYS = {("SHSW-1", 0), ("SHUNI-1", 0)}
 
 
@@ -541,7 +545,7 @@ class Plugin(indigo.PluginBase):
         # v1.8.0
         self._channel_warned = set() # dev.ids told their relay is not on the Shelly
         self._dev_locks    = {}      # {dev.id: RLock} one writer of a device's props and energy
-        self._stuck_slots  = set()   # (dev.id, ip, relay, action, index) that would not clear
+        self._slot_refusals = {}     # {(dev.id, ip, relay, action, index): checks it refused}
 
         if install_timestamp_filter:
             self._ts_filter = install_timestamp_filter(self, enabled=self.timestamp_enabled)
@@ -931,12 +935,21 @@ class Plugin(indigo.PluginBase):
         if self._push_at.get(dev.id, 0) > started:
             return
         after = []
-        with self._dev_lock(dev.id):
-            self._write_relay_reading(dev.id, relay, is_on, prev_read, status, ch, after)
-        # Outside the lock: a trigger waits for Indigo's engine (under Woad,
-        # with no limit), and a state-list refresh may wait for the main thread.
-        for job in after:
-            job()
+        try:
+            with self._dev_lock(dev.id):
+                self._write_relay_reading(dev.id, relay, is_on, prev_read, status, ch, after)
+        finally:
+            # Outside the lock: a trigger waits for Indigo's engine (under Woad,
+            # with no limit), and a state-list refresh may wait for the main
+            # thread. In `finally`, so a failed state write does not lose the
+            # refresh for props already saved; each job alone, so one that
+            # fails does not stop the rest.
+            for job in after:
+                try:
+                    job()
+                except Exception as exc:
+                    log(f"{dev.name}: a follow-up to its reading failed: {exc}",
+                        level="WARNING")
 
     def _write_relay_reading(self, dev_id, relay, is_on, prev_read, status, ch, after):
         """The second half of _update_relay, under the device's lock: an Energy
@@ -1596,41 +1609,62 @@ class Plugin(indigo.PluginBase):
         follows, once. Never a second write when the first already holds, and
         never the empty form while other URLs are meant to stay. True when the
         slot is clear of them, False when the Shelly answered and kept one,
-        None when it could not be read (not answering: try again next time)."""
+        None when it could not be read (not answering: try again next time).
+        Returned with the unwanted URLs the Shelly still holds."""
         resp = _http_get(f"http://{ip}/settings/actions?"
                          + action_query(name, keep, enabled=enabled, index=index))
         saved = self._read_slot(ip, name, index, resp)
-        if saved is not None and not any(unwanted(u) for u in saved):
-            return True
+        left = [u for u in saved or [] if unwanted(u)]
+        if saved is not None and not left:
+            return True, []
         if keep:
-            return None if saved is None else False
+            return (None if saved is None else False), left
         resp = _http_get(f"http://{ip}/settings/actions?"
                          + action_query(name, [], enabled=False, index=index,
                                         explicit_empty=True))
         saved = self._read_slot(ip, name, index, resp)
         if saved is None:
-            return None
-        return not any(unwanted(u) for u in saved)
+            return None, left
+        left = [u for u in saved if unwanted(u)]
+        return not left, left
 
     def _clear_slot(self, dev, ip, name, index, keep, enabled, unwanted):
-        """_write_without, once per slot that will not clear. A Shelly that
-        keeps the old address through both forms of write would otherwise be
-        written twice per slot at every check, for ever. It is tried again
-        after a plugin restart, or when the device's relay or address changes
-        (both are part of the key)."""
+        """_write_without, until a slot has refused at two separate checks. A
+        Shelly that keeps the old address through every write would otherwise
+        be written twice per slot at every check, for ever; one refusal alone
+        may be a write that crossed another. A slot that clears, or a Shelly
+        that does not answer, does not count against it. Tried again after a
+        plugin restart, or when the device's relay or address changes (both
+        are part of the key)."""
         key = (dev.id, ip, relay_channel(dev.pluginProps), name, index)
-        if key in self._stuck_slots:
+        if self._slot_refusals.get(key, 0) >= STUCK_AFTER_REFUSALS:
             return False
-        result = self._write_without(ip, name, index, keep, enabled, unwanted)
-        if result is False:
-            self._stuck_slots.add(key)
-            action = "switch-on" if name == "out_on_url" else "switch-off"
-            log(f"{dev.name}: the Shelly at {ip} would not let go of an old Indigo address "
-                f"in relay {index + 1}'s {action} action, so the plugin has stopped trying "
-                f"until it restarts. It does no harm, because Indigo ignores it. To clear it, "
-                f"open the Shelly's own web page and delete the address with "
-                f"devId={dev.id} under Actions.", level="WARNING")
+        result, left = self._write_without(ip, name, index, keep, enabled, unwanted)
+        if result is True:
+            self._slot_refusals.pop(key, None)
+        elif result is False:
+            self._slot_refusals[key] = self._slot_refusals.get(key, 0) + 1
+            if self._slot_refusals[key] >= STUCK_AFTER_REFUSALS:
+                self._warn_stuck_slot(dev, ip, name, index, left)
         return bool(result)
+
+    @staticmethod
+    def _warn_stuck_slot(dev, ip, name, index, left):
+        """One WARNING for a slot the plugin has stopped clearing. It names the
+        device id found in the address the Shelly kept, which need not be this
+        device's: switching push off clears every Indigo address in the slot."""
+        ids = sorted({i for i in (push_url_dev_id(u) for u in left) if i is not None})
+        if ids:
+            which = ("the address with " if len(ids) == 1 else "the addresses with ") \
+                + join_words([f"devId={i}" for i in ids])
+        else:
+            which = "the old Indigo address"
+        action = "switch-on" if name == "out_on_url" else "switch-off"
+        log(f"{dev.name}: the Shelly at {ip} would not let go of an old Indigo address "
+            f"in relay {index + 1}'s {action} action, so the plugin has stopped trying "
+            f"until it restarts. It does no harm, because Indigo ignores it. To clear it, "
+            f"open the Shelly's own web page and delete {which} under Actions.",
+            level="WARNING")
 
     @staticmethod
     def _read_slot(ip, name, index, reply):
