@@ -541,6 +541,7 @@ class Plugin(indigo.PluginBase):
         # v1.8.0
         self._channel_warned = set() # dev.ids told their relay is not on the Shelly
         self._dev_locks    = {}      # {dev.id: RLock} one writer of a device's props and energy
+        self._stuck_slots  = set()   # (dev.id, ip, relay, action, index) that would not clear
 
         if install_timestamp_filter:
             self._ts_filter = install_timestamp_filter(self, enabled=self.timestamp_enabled)
@@ -929,12 +930,18 @@ class Plugin(indigo.PluginBase):
         # push's own read-back follows anyway.
         if self._push_at.get(dev.id, 0) > started:
             return
+        after = []
         with self._dev_lock(dev.id):
-            self._write_relay_reading(dev.id, relay, is_on, prev_read, status, ch)
+            self._write_relay_reading(dev.id, relay, is_on, prev_read, status, ch, after)
+        # Outside the lock: a trigger waits for Indigo's engine (under Woad,
+        # with no limit), and a state-list refresh may wait for the main thread.
+        for job in after:
+            job()
 
-    def _write_relay_reading(self, dev_id, relay, is_on, prev_read, status, ch):
+    def _write_relay_reading(self, dev_id, relay, is_on, prev_read, status, ch, after):
         """The second half of _update_relay, under the device's lock: an Energy
-        Reset cannot land between reading the total and writing it."""
+        Reset cannot land between reading the total and writing it. Anything
+        that waits on Indigo goes into `after`, run once the lock is free."""
         dev = indigo.devices[dev_id]                 # current states, not the loop's copy
         prev   = dev.states.get("onOffState")
         moved  = self._moved.pop(dev.id, False) or (prev is not None and bool(prev) != is_on)
@@ -956,12 +963,14 @@ class Plugin(indigo.PluginBase):
                 and who != dev.states.get("lastChangedBy"):
             kv.append({"key": "lastChangedBy", "value": who})
         # v1.8.0: power and energy, in the same call so SQL Logger keeps one row.
-        kv += self._meter_states(dev, status, ch)
+        kv += self._meter_states(dev, status, ch, after)
         # v1.7.0: never clears the error state; only _note_recovery does.
         dev.updateStatesOnServer(kv, clearErrorState=False)
         if moved and who and who != "Indigo":
-            self._log_activity(f'"{dev.name}" turned {"on" if is_on else "off"} by {who}')
-            self._fire_trigger("switchedOutsideIndigo", dev.id)
+            name = dev.name
+            after.append(lambda: self._log_activity(
+                f'"{name}" turned {"on" if is_on else "off"} by {who}'))
+            after.append(lambda: self._fire_trigger("switchedOutsideIndigo", dev_id))
         if self.debug:
             log(f"{dev.name}: {'ON' if is_on else 'OFF'}")
 
@@ -1016,9 +1025,10 @@ class Plugin(indigo.PluginBase):
             fresh.replacePluginPropsOnServer(props)
             return props
 
-    def _meter_states(self, dev, status, ch):
+    def _meter_states(self, dev, status, ch, after):
         """The power and energy states for this relay's own meter, or [].
-        The caller holds the device's lock and passes the device as it is now."""
+        The caller holds the device's lock and passes the device as it is now;
+        what must wait for the lock to be free goes into `after`."""
         reading = meter_for_channel(status, ch)
         if reading is None:
             return []
@@ -1028,6 +1038,7 @@ class Plugin(indigo.PluginBase):
             # Indigo adds the two native states as these props change; the
             # next reading fills them in. Writing now would be refused.
             self._enable_metering(dev)
+            after.append(lambda: self._refresh_state_list(dev))
             return []
         kv = []
         if "curEnergyLevel" in dev.states:
@@ -1057,6 +1068,11 @@ class Plugin(indigo.PluginBase):
                                          "SupportsPowerMeter")}
         changes["energy_restart"] = True
         self._update_props(dev, changes)
+
+    def _refresh_state_list(self, dev):
+        """Have Indigo add the two native states. Never under the device's
+        lock: Indigo may answer the plugin's getDeviceStateList on its main
+        thread, which could be waiting for that lock."""
         try:
             indigo.devices[dev.id].stateListOrDisplayStateIdChanged()
         except Exception as exc:
@@ -1552,8 +1568,8 @@ class Plugin(indigo.PluginBase):
             if not slot or not any(plugin_push_url(u) for u in slot.get("urls", [])):
                 continue
             keep = [u for u in slot.get("urls", []) if not plugin_push_url(u)]
-            if self._write_without(ip, name, ch, keep, bool(keep) and slot.get("enabled"),
-                                   plugin_push_url):
+            if self._clear_slot(dev, ip, name, ch, keep, bool(keep) and slot.get("enabled"),
+                                plugin_push_url):
                 removed = True
         if removed:
             log(f"{dev.name}: no longer sends push updates to Indigo")
@@ -1570,11 +1586,8 @@ class Plugin(indigo.PluginBase):
                 if index == ch or not any(push_url_dev_id(u) == dev.id for u in urls):
                     continue
                 keep = [u for u in urls if push_url_dev_id(u) != dev.id]
-                if not self._write_without(ip, name, index, keep,
-                                           bool(keep) and slot.get("enabled"),
-                                           lambda u: push_url_dev_id(u) == dev.id):
-                    self.logger.debug(f"{dev.name}: could not clear its old push address "
-                                      f"from relay {index + 1}'s {name}")
+                self._clear_slot(dev, ip, name, index, keep, bool(keep) and slot.get("enabled"),
+                                 lambda u: push_url_dev_id(u) == dev.id)
 
     def _write_without(self, ip, name, index, keep, enabled, unwanted):
         """Write a slot as `keep` and prove from the Shelly that no URL
@@ -1582,19 +1595,42 @@ class Plugin(indigo.PluginBase):
         should a Shelly keep its list after that, the explicit empty form
         follows, once. Never a second write when the first already holds, and
         never the empty form while other URLs are meant to stay. True when the
-        slot is clear of them."""
+        slot is clear of them, False when the Shelly answered and kept one,
+        None when it could not be read (not answering: try again next time)."""
         resp = _http_get(f"http://{ip}/settings/actions?"
                          + action_query(name, keep, enabled=enabled, index=index))
         saved = self._read_slot(ip, name, index, resp)
         if saved is not None and not any(unwanted(u) for u in saved):
             return True
         if keep:
-            return False
+            return None if saved is None else False
         resp = _http_get(f"http://{ip}/settings/actions?"
                          + action_query(name, [], enabled=False, index=index,
                                         explicit_empty=True))
         saved = self._read_slot(ip, name, index, resp)
-        return saved is not None and not any(unwanted(u) for u in saved)
+        if saved is None:
+            return None
+        return not any(unwanted(u) for u in saved)
+
+    def _clear_slot(self, dev, ip, name, index, keep, enabled, unwanted):
+        """_write_without, once per slot that will not clear. A Shelly that
+        keeps the old address through both forms of write would otherwise be
+        written twice per slot at every check, for ever. It is tried again
+        after a plugin restart, or when the device's relay or address changes
+        (both are part of the key)."""
+        key = (dev.id, ip, relay_channel(dev.pluginProps), name, index)
+        if key in self._stuck_slots:
+            return False
+        result = self._write_without(ip, name, index, keep, enabled, unwanted)
+        if result is False:
+            self._stuck_slots.add(key)
+            action = "switch-on" if name == "out_on_url" else "switch-off"
+            log(f"{dev.name}: the Shelly at {ip} would not let go of an old Indigo address "
+                f"in relay {index + 1}'s {action} action, so the plugin has stopped trying "
+                f"until it restarts. It does no harm, because Indigo ignores it. To clear it, "
+                f"open the Shelly's own web page and delete the address with "
+                f"devId={dev.id} under Actions.", level="WARNING")
+        return bool(result)
 
     @staticmethod
     def _read_slot(ip, name, index, reply):
@@ -1605,13 +1641,14 @@ class Plugin(indigo.PluginBase):
                 body = _http_get(f"http://{ip}/settings/actions")
             try:
                 slots = (json.loads(body or "").get("actions") or {}).get(name)
+                if not isinstance(slots, list):
+                    continue
+                slot = next((a for a in slots
+                             if isinstance(a, dict) and a.get("index", 0) == index), None)
+                if slot is not None:
+                    return list(slot.get("urls") or [])
             except (ValueError, AttributeError, TypeError):
                 continue
-            if not isinstance(slots, list):
-                continue
-            slot = next((a for a in slots if a.get("index", 0) == index), None)
-            if slot is not None:
-                return list(slot.get("urls") or [])
         return None
 
     def _ensure_push_locked(self, dev):

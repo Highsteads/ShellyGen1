@@ -106,6 +106,22 @@ class MeterDev(RelayDev):
         self.state_list_refreshed += 1
 
 
+@pytest.fixture(autouse=True)
+def locks_are_re_entrant():
+    """The meter code takes a device's lock and saves props under it, which
+    takes it again. Were the lock not re-entrant, every metered test here
+    would hang CI for ever; this fails each one quickly instead."""
+    lock = _p()._dev_lock(1)
+    assert lock.acquire(timeout=1)
+    try:
+        again = lock.acquire(timeout=0.2)
+        if again:
+            lock.release()
+    finally:
+        lock.release()
+    assert again, "the device lock must be re-entrant (threading.RLock)"
+
+
 @pytest.fixture
 def logged(monkeypatch):
     lg = _Log()
@@ -691,14 +707,18 @@ def test_an_energy_reset_during_a_poll_is_not_undone(monkeypatch, logged):
         real_time.sleep(0.2)                        # the reset tries to land here
         return kv
     p._meter_states = slow_meter_states
-    poll = real_threading.Thread(target=p._update_relay, args=(dev,))
+    poll = real_threading.Thread(target=p._update_relay, args=(dev,), daemon=True)
     poll.start()
     assert read.wait(2)
     reset = real_threading.Thread(target=p.actionControlUniversal,
-                                  args=(types.SimpleNamespace(deviceAction="er"), dev))
+                                  args=(types.SimpleNamespace(deviceAction="er"), dev),
+                                  daemon=True)
     reset.start()
     poll.join(2)
     reset.join(2)
+    # The poll re-enters its own lock to save the energy base. A plain Lock
+    # there would hang for ever; fail instead.
+    assert not poll.is_alive() and not reset.is_alive(), "a lock was not re-entrant"
     assert dev.states["accumEnergyTotal"] == 0.0
     p._meter_states = original
     p._update_relay(dev)
@@ -765,3 +785,135 @@ def test_the_menu_says_why_a_roller_shelly_gets_no_devices(monkeypatch, logged):
     assert created == []
     assert any("roller blind" in m and "192.168.1.40" in m for _l, m in logged.lines)
     assert not any("already has a device" in m for _l, m in logged.lines)
+
+
+# ── second review of 1.8.0: nothing that waits on Indigo runs under the lock ─
+
+def _lock_is_free(p, dev_id):
+    """True when another thread could take the device's lock right now."""
+    import threading as real_threading
+    lock = p._dev_locks.get(dev_id)
+    if lock is None:
+        return True
+    got = []
+
+    def probe():
+        if lock.acquire(blocking=False):
+            lock.release()
+            got.append(True)
+    t = real_threading.Thread(target=probe, daemon=True)
+    t.start()
+    t.join(2)
+    return got == [True]
+
+
+def test_a_trigger_and_its_log_line_run_after_the_lock_is_free(monkeypatch, logged):
+    dev = RelayDev(1, "Garage Strip Lights")
+    dev.states.update(onOffState=False, lastChangedBy="Indigo")
+    p = _p()
+    p.log_activity = True
+    seen = []
+    p._log_activity = lambda m: seen.append(("log", _lock_is_free(p, 1)))
+    monkeypatch.setattr(MOD.indigo, "devices", _Devs([dev]))
+    p._fetch_status = lambda d: {"relays": [{"ison": True, "source": "input"}]}
+    p._fire_trigger = lambda type_id, dev_id: seen.append(("trigger", _lock_is_free(p, dev_id)))
+    p._update_relay(dev)
+    assert seen == [("log", True), ("trigger", True)]
+    assert dev.states["onOffState"] is True
+
+
+def test_the_first_metered_reading_refreshes_the_state_list_outside_the_lock(monkeypatch, logged):
+    p = _p()
+    free = []
+
+    class WatchedDev(MeterDev):
+        def stateListOrDisplayStateIdChanged(self):
+            free.append(_lock_is_free(p, self.id))
+
+    dev = WatchedDev(1, "Kettle Plug")
+    _poll(monkeypatch, p, dev, PLUG_S_STATUS)
+    assert free == [True]
+    assert any("measures power" in m for _l, m in logged.lines)
+
+
+# ── second review of 1.8.0: a slot that will not clear is left alone ────────
+
+def _deaf_shelly(monkeypatch, actions):
+    """A Shelly that answers every write with its slots unchanged."""
+    sent = []
+
+    def fake_get(url, timeout=None):
+        if url.endswith("/shelly"):
+            return json.dumps({"mac": "AABBCC0000A1"})
+        if "?" in url:
+            sent.append(url)
+        return json.dumps(actions)
+    monkeypatch.setattr(MOD, "_http_get", fake_get)
+    return sent
+
+
+def test_a_slot_that_will_not_clear_is_tried_once_then_left(monkeypatch, logged):
+    actions = _left_behind()
+    sent = _deaf_shelly(monkeypatch, actions)
+    dev = RelayDev(2, "UNI Relay 2", props={"mac_address": "AABBCC0000A1", "channel": "1"})
+    p = _p()
+    p._strip_from_other_relays(dev, "192.168.1.25", actions["actions"], 1)
+    assert len(sent) == 2, "the plain write, then the empty form"
+    warnings = [m for lvl, m in logged.lines if lvl == "WARNING"]
+    assert len(warnings) == 1
+    assert "would not let go" in warnings[0] and "devId=2" in warnings[0]
+    sent.clear()
+    p._strip_from_other_relays(dev, "192.168.1.25", actions["actions"], 1)
+    p._strip_from_other_relays(dev, "192.168.1.25", actions["actions"], 1)
+    assert sent == [] and len([1 for lvl, _m in logged.lines if lvl == "WARNING"]) == 1
+
+
+def test_a_stuck_slot_is_tried_again_after_a_restart_or_a_new_setting(monkeypatch, logged):
+    actions = _left_behind()
+    sent = _deaf_shelly(monkeypatch, actions)
+    dev = RelayDev(2, "UNI Relay 2", props={"mac_address": "AABBCC0000A1", "channel": "1"})
+    p = _p()
+    p._strip_from_other_relays(dev, "192.168.1.25", actions["actions"], 1)
+    sent.clear()
+    _p()._strip_from_other_relays(dev, "192.168.1.25", actions["actions"], 1)
+    assert len(sent) == 2, "a restarted plugin tries again"
+    sent.clear()
+    moved = RelayDev(2, "UNI Relay 2", props={"mac_address": "AABBCC0000A1", "channel": "1",
+                                              "ip_address": "192.168.1.26"})
+    p._strip_from_other_relays(moved, "192.168.1.26", actions["actions"], 1)
+    assert len(sent) == 2, "a new address is tried again"
+
+
+def test_switching_push_off_on_a_deaf_shelly_warns_once(monkeypatch, logged):
+    actions = _left_behind(dev_id=1)
+    sent = _deaf_shelly(monkeypatch, actions)
+    p = _p(push_enabled=False)
+    dev = RelayDev(1, "Garage", props={"mac_address": "AABBCC0000A1"})
+    p._ensure_push(dev)
+    p._ensure_push(dev)
+    assert len(sent) == 2
+    assert [lvl for lvl, _m in logged.lines] == ["WARNING"]
+
+
+def test_a_shelly_that_does_not_answer_is_not_marked_stuck(monkeypatch, logged):
+    actions = _left_behind()
+    sent = []
+
+    def silent(url, timeout=None):
+        if "?" in url:
+            sent.append(url)
+        return None
+    monkeypatch.setattr(MOD, "_http_get", silent)
+    dev = RelayDev(2, "UNI Relay 2", props={"mac_address": "AABBCC0000A1", "channel": "1"})
+    p = _p()
+    p._strip_from_other_relays(dev, "192.168.1.25", actions["actions"], 1)
+    p._strip_from_other_relays(dev, "192.168.1.25", actions["actions"], 1)
+    assert len(sent) == 4 and p._stuck_slots == set()
+    assert not [m for lvl, m in logged.lines if lvl == "WARNING"]
+
+
+def test_reading_a_slot_skips_entries_that_are_not_slots(monkeypatch):
+    reply = json.dumps({"actions": {"out_on_url": ["junk", 7, None,
+                                                   {"index": 1, "urls": ["http://x/y"]}]}})
+    monkeypatch.setattr(MOD, "_http_get", lambda url, timeout=None: None)
+    assert MOD.Plugin._read_slot("192.168.1.25", "out_on_url", 1, reply) == ["http://x/y"]
