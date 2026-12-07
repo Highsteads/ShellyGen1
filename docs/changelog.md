@@ -7,6 +7,14 @@ nav_order: 9
 
 The newest version is at the top.
 
+## 1.8.0 — 7 December 2026
+
+- **Every relay on a Shelly, not just the first.** A Shelly 2, 2.5 or UNI has two relays and a 4Pro has four, and until now Indigo could only reach relay 1. Each relay device has a new **Relay** setting. Devices you already have stay on relay 1, so nothing changes for them.
+- **Two devices can share a Shelly** as long as they drive different relays. Two devices on the same relay of the same Shelly are still refused, so a copied device cannot end up switching the original's relay.
+- **Plugins → Shelly Gen 1 → Add Devices for Other Relays** makes a device for every relay that has none yet, in the same folder as the device you already have, named after it with "- Relay 2" and so on.
+- **Power and energy.** A relay with its own meter (Shelly 1PM, 1L, 2.5, 4Pro, Plug, Plug S) shows the watts it is drawing and the energy it has used in kWh, in Indigo's own power and energy display. A Shelly counts in watt-minutes and starts again from nought when it restarts, and the plugin turns that into a total that keeps going. **Reset Energy** in Indigo starts the total again from nought.
+- **Models I do not own** were built from Shelly's own documents. When you add one, the Event Log says so and asks you to report back. The [Your devices](devices.md) page lists what is proven.
+
 ## 1.7.1 — 3 December 2026
 
 Send Status Request now works on a Shelly UNI. Indigo sends it through a route the plugin did not handle, so the Event Log said the plugin "does not define method actionControlUniversal" and nothing was asked of the Shelly. It now reads the device straight away, as it already did for a relay.

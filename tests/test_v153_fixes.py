@@ -39,6 +39,8 @@ def plugin():
     p._last_read = {}
     p._push_at = {}
     p._slot_warned = set()
+    # v1.8.0 state
+    p._channel_warned = set()
     return p
 
 

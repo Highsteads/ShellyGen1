@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Devices>
 
-	<!-- shellyRelay - Shelly 1 on/off relay -->
+	<!-- shellyRelay - one relay of a Gen 1 Shelly (v1.8.0: any relay, not only the first) -->
 	<Device type="relay" id="shellyRelay">
 		<Name>Shelly Relay (Gen 1)</Name>
 		<ConfigUI>
@@ -9,7 +9,19 @@
 				<Label>IP Address:</Label>
 			</Field>
 			<Field id="hlpIp" type="label" fontSize="mini" alignWithControl="true">
-				<Label>Local IP address of the Shelly 1 device (e.g. 192.168.1.245)</Label>
+				<Label>Local IP address of the Shelly (e.g. 192.168.1.245)</Label>
+			</Field>
+			<Field id="channel" type="menu" defaultValue="0">
+				<Label>Relay:</Label>
+				<List>
+					<Option value="0">Relay 1 (the only one on a Shelly 1, 1PM or Plug)</Option>
+					<Option value="1">Relay 2</Option>
+					<Option value="2">Relay 3 (Shelly 4Pro)</Option>
+					<Option value="3">Relay 4 (Shelly 4Pro)</Option>
+				</List>
+			</Field>
+			<Field id="hlpChannel" type="label" fontSize="mini" alignWithControl="true">
+				<Label>A Shelly 2, 2.5 or UNI has two relays and a 4Pro has four; each relay gets its own device. Plugins -> Shelly Gen 1 -> Add Devices for Other Relays makes the rest for you.</Label>
 			</Field>
 			<Field id="expected_absent" type="checkbox" defaultValue="false">
 				<Label>Often Unpowered:</Label>

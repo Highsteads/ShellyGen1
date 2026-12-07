@@ -6,6 +6,11 @@
 		<CallbackMethod>menuToggleTimestamps</CallbackMethod>
 	</MenuItem>
 
+	<MenuItem id="menuAddRelayDevices">
+		<Name>Add Devices for Other Relays</Name>
+		<CallbackMethod>menuAddRelayDevices</CallbackMethod>
+	</MenuItem>
+
 	<MenuItem id="menuAcceptReplaced">
 		<Name>Accept Replaced Shellys</Name>
 		<CallbackMethod>menuAcceptReplaced</CallbackMethod>

@@ -2,7 +2,7 @@
 
 **Switch and watch the older Shelly devices from Indigo, straight over your home network.**
 
-**Version:** 1.7.1 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later
+**Version:** 1.8.0 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later
 
 **[Read the full guide](https://highsteads.github.io/ShellyGen1/)** — setting up, what everything means, and what to do when something goes wrong.
 
@@ -12,7 +12,8 @@
 
 This plugin lets [Indigo](https://www.indigodomo.com) control the Shelly devices Shelly now calls **Gen 1**. It talks to each one directly over your home network, so there is no Shelly account involved and nothing goes out to the internet.
 
-- **Switches Shelly relays** on and off from Indigo, a control page, a schedule or a trigger, the same as any other Indigo device.
+- **Switches Shelly relays** on and off from Indigo, a control page, a schedule or a trigger, the same as any other Indigo device. Every relay counts, so both halves of a Shelly 2.5 or UNI and all four on a 4Pro each get a device of their own, and one menu item makes them for you.
+- **Shows the power and energy** of a relay that has its own meter, such as a Shelly 1PM, 2.5 or Plug S, in Indigo's own power and energy display, and keeps the energy total going when the Shelly restarts and its own count starts again from nought.
 - **Shows the change within a second** when someone uses the wall switch or the Shelly app, because each relay tells Indigo the moment it switches.
 - **Tells you who switched it** — Indigo, the wall switch, the Shelly app, the relay's own timer, or the relay starting up after a power cut — and can run a trigger when anything other than Indigo switches it.
 - **Pulses a relay** on for the number of seconds you choose and off again, which is what most garage door openers need. The Shelly does the timing, so it switches off on time even if Indigo is busy.
@@ -24,8 +25,21 @@ This plugin lets [Indigo](https://www.indigodomo.com) control the Shelly devices
 
 | In Indigo | Your Shelly |
 |---|---|
-| **Shelly Relay (Gen 1)** | A Shelly 1, or any other Gen 1 Shelly with a relay |
+| **Shelly Relay (Gen 1)** | One relay of any Gen 1 Shelly with relays |
 | **Shelly UNI ADC (Gen 1)** | The voltage input on a Shelly UNI |
+
+I only own a Shelly 1 and a Shelly UNI, so the rest were built from Shelly's own documents and have not been proven on the real thing yet. When you add one, the plugin writes a line in the Event Log saying so, and I would be grateful to hear on the Indigo forum or here on GitHub whether it works, so I can mark it as proven.
+
+| Your Shelly | Relays | Power and energy | Proven? |
+|---|---|---|---|
+| Shelly 1 | 1 | No, it has no meter | Proven here |
+| Shelly UNI | 2, plus its voltage input | No meter | Both relays read here, but switching the second relay from Indigo not yet seen |
+| Shelly 1PM, Shelly 1L | 1 | Yes | Built from the documents, not yet proven |
+| Shelly 2 | 2 | No: it has one meter for both relays, so neither relay is given it | Built from the documents, not yet proven |
+| Shelly 2.5, in relay mode | 2 | Yes, each relay its own | Built from the documents, not yet proven |
+| Shelly 4Pro | 4 | Yes, each relay its own | Built from the documents, not yet proven |
+| Shelly Plug, Plug S, Plug US | 1 | Yes | Built from the documents, not yet proven |
+| Shelly EM, Shelly 3EM | 1 | Not yet: their meters are not tied to the relay | Built from the documents, not yet proven |
 
 For the newer Plus, Pro, Gen 3 and Gen 4 Shellys, use my other plugin, [Shelly Direct](https://github.com/Highsteads/ShellyDirect).
 
@@ -45,9 +59,9 @@ The [full guide](https://highsteads.github.io/ShellyGen1/) goes through each ste
 
 ## What's new
 
-**v1.7.1** — Send Status Request now works on a Shelly UNI. Indigo sends it through a route the plugin did not handle, so the Event Log said the plugin "does not define method actionControlUniversal" and nothing was asked of the Shelly. It now reads the device straight away, as it already did for a relay.
+**v1.8.0** — Every relay on a Shelly, not just the first. A Shelly 2, 2.5 or UNI has two and a 4Pro has four, and until now Indigo could only reach relay 1. Each relay device has a new **Relay** setting (existing devices stay on relay 1, so nothing changes for them), and **Plugins → Shelly Gen 1 → Add Devices for Other Relays** makes a device for every relay that has none. A relay with its own meter now shows its power in watts and the energy it has used in kWh.
 
-**v1.7.0** — A Shelly that has stopped answering stays marked **unreachable** until the plugin has heard from it properly again. Switching it at the wall, or from Indigo, used to clear the mark, so anything watching for failed devices could miss it. A different Shelly found at a device's address goes back to showing **wrong device** after a spell of not answering, rather than **unreachable**.
+**v1.7.1** — Send Status Request now works on a Shelly UNI. Indigo sends it through a route the plugin did not handle, so the Event Log said the plugin "does not define method actionControlUniversal" and nothing was asked of the Shelly. It now reads the device straight away, as it already did for a relay.
 
 ## Authors & licence
 

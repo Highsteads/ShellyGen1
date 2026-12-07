@@ -29,5 +29,6 @@ Open these by double-clicking a Shelly device in Indigo.
 
 | Setting | What it does |
 |---|---|
-| **IP Address** | The Shelly's network address. It must be a real address, and no other Shelly device of the same kind can use it. If you change it, the plugin learns the new Shelly's identity, as [How it works](how-it-works.md) explains. |
+| **IP Address** | The Shelly's network address. It must be a real address, and no other device of the same kind can use it, except that relay devices may share one if they drive different relays. If you change it, the plugin learns the new Shelly's identity, as [How it works](how-it-works.md) explains. |
+| **Relay** | Relay devices only. Which of the Shelly's relays this device switches: relay 1 on a single-relay Shelly, relay 1 or 2 on a Shelly 2, 2.5 or UNI, up to relay 4 on a 4Pro. Two devices can share an address as long as they drive different relays. Changing it starts the device's energy total again from the new relay's meter. |
 | **Often Unpowered** | Tick this for a Shelly that is away or switched off much of the time — in a car, or on a plug that is switched off at the wall. When it does not answer, the Event Log says so as an ordinary note rather than a warning, and the plugin does not go looking for it on the network. It still shows as unreachable in the device list, so anything that watches for failed devices can still see it. |

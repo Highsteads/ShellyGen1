@@ -9,7 +9,7 @@ This plugin lets [Indigo](https://www.indigodomo.com) switch and watch the older
 
 It looks after two kinds of Shelly:
 
-- **A Shelly relay**, such as the Shelly 1, which switches something on and off — a light, a pump, a garage door opener.
+- **A Shelly relay**, such as the Shelly 1, which switches something on and off — a light, a pump, a garage door opener. Every relay on a Shelly gets its own device, and one with a meter shows its power and energy.
 - **A Shelly UNI's voltage input**, which I use to keep an eye on the car's 12 volt battery, but which will read any small voltage you wire to it.
 
 If your Shellys are the newer Plus, Pro, Gen 3 or Gen 4 models, you want my other plugin, [Shelly Direct](https://github.com/Highsteads/ShellyDirect), instead.
