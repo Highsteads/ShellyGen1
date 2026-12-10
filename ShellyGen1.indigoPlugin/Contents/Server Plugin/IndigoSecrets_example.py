@@ -144,7 +144,9 @@ DASHBOARDS_HIDDEN_SCENES = []  # e.g. ["Internal Reset", "folder:Maintenance"]
 
 # ============================
 # ShellyDirect plugin (optional)
-# Required by: ShellyDirect plugin (com.clives.indigoplugin.shellydirect)
+# Required by: ShellyDirect plugin (com.clives.indigoplugin.shellydirect); the Shelly
+#              Gen 1 plugin (from 1.9.0) reads the same three keys for its own Shellys.
+#              Gen 1 uses HTTP Basic sign-in and one login for every Shelly.
 # INDIGO_SERVER_IP         — LAN IP Shelly devices use to reach Indigo for
 #                            webhook callbacks (e.g. 192.168.1.10)
 # SHELLY_USERNAME          — optional, only if your Shelly devices have auth

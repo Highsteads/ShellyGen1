@@ -32,3 +32,17 @@ To use it, create a new trigger, set its type to **Shelly Gen 1 → Switched Out
 For example, if someone switches the garage lights on at the wall, you could have Indigo switch them off again after half an hour.
 
 The relay's **Last Switched By** state tells you what switched it, if your action needs to know.
+
+## Button Pressed
+
+This trigger runs when a relay's input reports a press. Choose a relay, or **Any Relay**, and the press you want: any press, a short press, a long press, a double press, a triple press, a short press then a long one, or a long press then a short one. Which presses a Shelly can report depends on its model.
+
+The device must have **Report Button Presses** ticked, and its input set to a momentary button in the Shelly's own settings. See [Your devices](devices.md).
+
+For example, a double press of a button wired to a Shelly 2.5 could switch a whole room off. The relay's **Last Press** state says what the press was, if your action needs to know.
+
+## Overpower or Overtemperature
+
+This trigger runs when a relay reports overpower or overtemperature, going from clear to set. It does not run again while the flag stays set, and it does not run for a flag that was already set when the plugin started. The Event Log says in words which it was, and the relay's **Overpower** and **Overtemperature** states say too.
+
+Create it with type **Shelly Gen 1 → Overpower or Overtemperature**, and choose a relay or **Any Relay**.

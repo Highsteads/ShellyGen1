@@ -29,6 +29,17 @@
 		<Label>Change only if something else already uses 8179 (Shelly Direct uses 8178), then reload the plugin.</Label>
 	</Field>
 
+	<Field id="sepLogin" type="separator"/>
+	<Field id="hlpLogin" type="label" fontSize="mini">
+		<Label>Only for Shellys that have a login set. SHELLY_USERNAME and SHELLY_PASSWORD in IndigoSecrets.py are read first; these two fields are the fallback. One login is used for every Shelly, so set the same one on each. With no password the plugin sends none. A blank user name means admin, the Shelly's own default.</Label>
+	</Field>
+	<Field id="shelly_username" type="textfield" defaultValue="">
+		<Label>Shelly User Name:</Label>
+	</Field>
+	<Field id="shelly_password" type="textfield" secure="true" defaultValue="">
+		<Label>Shelly Password:</Label>
+	</Field>
+
 	<Field id="sep1" type="separator"/>
 	<Field id="logActivityToEventLog" type="checkbox" defaultValue="false">
 		<Label>Show Device Activity in the Indigo Event Log:</Label>

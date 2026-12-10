@@ -6,6 +6,26 @@
 		<CallbackMethod>menuToggleTimestamps</CallbackMethod>
 	</MenuItem>
 
+	<MenuItem id="menuDiscover">
+		<Name>Discover Gen 1 Shellys...</Name>
+		<ButtonTitle>Scan</ButtonTitle>
+		<CallbackMethod>menuDiscover</CallbackMethod>
+		<ConfigUI>
+			<Field id="subnets" type="textfield" defaultValue="">
+				<Label>Subnets to Scan:</Label>
+			</Field>
+			<Field id="hlpSubnets" type="label" fontSize="mini" alignWithControl="true">
+				<Label>The first three numbers of each subnet, separated by commas, for example 192.168.1. Up to four. The scan asks every address on each one and takes a few seconds a subnet. Gen 2 and newer Shellys are for the Shelly Direct plugin and are not listed.</Label>
+			</Field>
+			<Field id="addDevices" type="checkbox" defaultValue="false">
+				<Label>Make Devices:</Label>
+			</Field>
+			<Field id="hlpAdd" type="label" fontSize="mini" alignWithControl="true">
+				<Label>Tick to make a device for every relay (and every EM or 3EM meter channel) of each Shelly found that has none. Left unticked, the scan only reports what it finds in the Event Log. A Shelly with a password needs it entered in the plugin's Configure first.</Label>
+			</Field>
+		</ConfigUI>
+	</MenuItem>
+
 	<MenuItem id="menuAddRelayDevices">
 		<Name>Add Devices for Other Relays</Name>
 		<CallbackMethod>menuAddRelayDevices</CallbackMethod>

@@ -7,6 +7,15 @@ nav_order: 9
 
 The newest version is at the top.
 
+## 1.9.0 — 10 December 2026
+
+- **A password for protected Shellys.** A Gen 1 Shelly can have a login set. Put it in `IndigoSecrets.py` (`SHELLY_USERNAME` and `SHELLY_PASSWORD`, the same two keys Shelly Direct reads) or in **Configure**, and the plugin signs in to every Shelly with it. It never sends the login to a Shelly's open `/shelly` page, so a scan cannot hand it to a stranger. A Shelly that refuses the login gets one plain line in the Event Log saying so, instead of looking switched off.
+- **Plugins → Shelly Gen 1 → Discover Gen 1 Shellys.** Scans up to four subnets for Gen 1 Shellys, lists each in plain words, and says which already have a device. Tick **Make Devices** and it makes a device for every relay, and for every meter channel on an EM or 3EM, of each one that has none. Newer Plus, Pro and Gen 3 Shellys are left for Shelly Direct.
+- **Button presses.** A relay device has a new **Report Button Presses** setting. Ticked, the relay's input tells Indigo about short, long, double and triple presses and the two mixed ones, through the Shelly's own action settings. They arrive as the new **Button Pressed** trigger, and as the **Last Press** and **Last Press Time** states.
+- **Overpower and overtemperature.** The flags the Shelly keeps are now states on the relay. When one goes from clear to set, the Event Log says so in words and the new **Overpower or Overtemperature** trigger runs.
+- **Shelly EM and 3EM meters.** A new device type, **Shelly EM / 3EM Meter Channel (Gen 1)**, for each measuring channel. It shows watts, volts, the energy used and the energy sent back, reactive power on an EM, and current and power factor on a 3EM, in Indigo's own power and energy display. The Shelly counts these in watt-hours, and the plugin carries the total over a restart as it does for a relay's meter.
+- **None of the new parts have run on real hardware.** I have no EM, 3EM, i3 or protected Shelly. They were built from Shelly's own documents. The Event Log says so the first time a model is used and asks for a report, and the [Your devices](devices.md) page marks each one **Built from the documents, not yet proven**.
+
 ## 1.8.0 — 7 December 2026
 
 - **Every relay on a Shelly, not just the first.** A Shelly 2, 2.5 or UNI has two relays and a 4Pro has four, and until now Indigo could only reach relay 1. Each relay device has a new **Relay** setting. Devices you already have stay on relay 1, so nothing changes for them.

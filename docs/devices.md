@@ -21,10 +21,18 @@ What it shows in Indigo:
 |---|---|
 | **On / Off** | Whether the relay is on or off right now. It changes the moment the relay switches, however it was switched. |
 | **Last Switched By** | Who or what switched it last: **Indigo**, **the switch wired to the device**, **the Shelly app**, **the device's own timer**, **the device starting up** (after a power cut), or **another app on the network** (anything else that sent it a command). If the Shelly ever reports something the plugin does not know, it is shown in quotes, as the Shelly gave it. |
+| **Last Press** and **Last Press Time** | Only when **Report Button Presses** is ticked. What the relay's input last reported, such as "a long press", and when. |
+| **Overpower** and **Overtemperature** | On a Shelly that reports them. **True** when the Shelly says the load drew more than it allows, or that the Shelly itself has overheated. A Shelly keeps the overpower flag set until it is switched again. |
 | **Power** | Only on a relay with its own meter. The watts the relay's load is drawing now, read every 30 seconds and whenever the relay switches. |
 | **Energy** | Only on a relay with its own meter. The energy used, in kWh. The Shelly counts in watt-minutes and starts again from nought whenever it restarts, so the plugin carries on from the last total instead, so a power cut does not wipe it. Indigo's **Reset Energy** starts it again from nought. |
 
 The first time the plugin sees a meter on a relay, the Event Log says the device now shows its power and energy. A Shelly 1 has no meter, and a Shelly 2 has one meter for both of its relays, so neither of its relays is given it.
+
+### Button presses
+
+Tick **Report Button Presses** in the device's settings and the relay's input tells Indigo about each press. The Shelly must have its input set to a **momentary** button in its own settings. A toggle switch sends no presses, and Indigo already hears about that change as the relay switching. The plugin sets the Shelly's own action addresses for the presses its model has: short and long on most, and on the i3 also double, triple and the two mixed ones. A Shelly Plug has none. Untick it and the plugin takes its addresses out again, leaving anyone else's alone.
+
+Each press sets the **Last Press** states and runs any **Button Pressed** trigger that matches. See [Actions and triggers](actions-and-triggers.md).
 
 ### Which models are proven
 
@@ -42,9 +50,28 @@ Each row carries one of three marks: **Proven here** (seen working on my own She
 | Shelly 2.5, in relay mode | 2 | Yes, each relay its own | Built from the documents, not yet proven |
 | Shelly 4Pro | 4 | Yes, each relay its own | Built from the documents, not yet proven |
 | Shelly Plug, Plug S, Plug US | 1 | Yes | Built from the documents, not yet proven |
-| Shelly EM, Shelly 3EM | 1 | Not yet: their meters are not tied to the relay | Built from the documents, not yet proven |
+| Shelly EM, Shelly 3EM | 1 | Yes, on their own meter devices (below) | Built from the documents, not yet proven |
 
 A Shelly 2 or 2.5 set up for a roller blind has no separate relays. The device then says so once in the Event Log. Switch the Shelly to relay mode in its own settings to use it here.
+
+## Shelly EM / 3EM Meter Channel (Gen 1)
+
+For one measuring channel of a Shelly EM (it has two) or a 3EM (it has three). Each channel gets a device of its own, and **Meter Channel** says which. The EM's relay is an ordinary **Shelly Relay (Gen 1)** device. **Plugins → Shelly Gen 1 → Discover Gen 1 Shellys** makes all of them for you.
+
+What it shows in Indigo:
+
+| Shown as | What it means |
+|---|---|
+| **Summary** | The watts and volts in words, such as "1234 W at 231 V". This is what the device list shows. |
+| **Power** and **Energy** | In Indigo's own power and energy display. The watts now, and the energy used in kWh. The Shelly counts these in watt-hours and starts again from nought when it restarts, so the plugin carries on from the last total, as it does for a relay. **Reset Energy** starts it again from nought. |
+| **Energy Returned** | The energy the channel has sent back, in kWh. This matters if you have solar. |
+| **Voltage** | The volts on the channel. |
+| **Reactive Power** | An EM only, in var. |
+| **Current** and **Power Factor** | A 3EM only, in amps and as a number from 0 to 1. |
+
+A channel the Shelly reports as not working, such as a 3EM phase with nothing wired to it, shows no reading and the device says nothing about it. A channel the Shelly does not have, such as channel 3 on an EM, is said once in the Event Log.
+
+Nobody has run this against a real EM or 3EM yet, including me. The Event Log says so the first time one starts and asks for a report.
 
 ## Shelly UNI ADC (Gen 1)
 

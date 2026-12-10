@@ -14,4 +14,41 @@
 		</ConfigUI>
 	</Event>
 
+	<!-- Fires when a relay's input reports a press (v1.9.0): short, long, double,
+	     triple, or the two mixed ones. The device must have Report Button
+	     Presses ticked, and its Shelly input set to a momentary button. -->
+	<Event id="buttonPressed">
+		<Name>Button Pressed</Name>
+		<ConfigUI>
+			<Field id="deviceId" type="menu" defaultValue="any">
+				<Label>Relay:</Label>
+				<List class="self" filter="" method="getRelayDevices"/>
+			</Field>
+			<Field id="press" type="menu" defaultValue="any">
+				<Label>Press:</Label>
+				<List>
+					<Option value="any">Any press</Option>
+					<Option value="short">A short press</Option>
+					<Option value="long">A long press</Option>
+					<Option value="double">A double press</Option>
+					<Option value="triple">A triple press</Option>
+					<Option value="short_long">A short press then a long one</Option>
+					<Option value="long_short">A long press then a short one</Option>
+				</List>
+			</Field>
+		</ConfigUI>
+	</Event>
+
+	<!-- Fires when a relay reports overpower or overtemperature, from clear to set
+	     (v1.9.0). The Overpower and Overtemperature states say which. -->
+	<Event id="protectionTripped">
+		<Name>Overpower or Overtemperature</Name>
+		<ConfigUI>
+			<Field id="deviceId" type="menu" defaultValue="any">
+				<Label>Relay:</Label>
+				<List class="self" filter="" method="getRelayDevices"/>
+			</Field>
+		</ConfigUI>
+	</Event>
+
 </Events>

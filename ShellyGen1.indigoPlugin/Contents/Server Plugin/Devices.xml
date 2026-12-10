@@ -23,6 +23,12 @@
 			<Field id="hlpChannel" type="label" fontSize="mini" alignWithControl="true">
 				<Label>A Shelly 2, 2.5 or UNI has two relays and a 4Pro has four; each relay gets its own device. Plugins -> Shelly Gen 1 -> Add Devices for Other Relays makes the rest for you.</Label>
 			</Field>
+			<Field id="report_presses" type="checkbox" defaultValue="false">
+				<Label>Report Button Presses:</Label>
+			</Field>
+			<Field id="hlpPresses" type="label" fontSize="mini" alignWithControl="true">
+				<Label>Tick to have this relay's input report short, long, double and triple presses to Indigo (the Button Pressed trigger, and the Last Press states). The Shelly's own input must be set to a momentary button, not a toggle switch, or it sends no presses. Needs Instant Updates switched on in the plugin's settings. Which presses a Shelly offers depends on its model.</Label>
+			</Field>
 			<Field id="expected_absent" type="checkbox" defaultValue="false">
 				<Label>Often Unpowered:</Label>
 			</Field>
@@ -35,6 +41,26 @@
 				<ValueType>String</ValueType>
 				<TriggerLabel>Last Switched By</TriggerLabel>
 				<ControlPageLabel>Switched By</ControlPageLabel>
+			</State>
+			<State id="lastPress">
+				<ValueType>String</ValueType>
+				<TriggerLabel>Last Button Press</TriggerLabel>
+				<ControlPageLabel>Last Press</ControlPageLabel>
+			</State>
+			<State id="lastPressAt">
+				<ValueType>String</ValueType>
+				<TriggerLabel>Last Button Press Time</TriggerLabel>
+				<ControlPageLabel>Last Press Time</ControlPageLabel>
+			</State>
+			<State id="overpower">
+				<ValueType>Boolean</ValueType>
+				<TriggerLabel>Overpower</TriggerLabel>
+				<ControlPageLabel>Overpower</ControlPageLabel>
+			</State>
+			<State id="overtemperature">
+				<ValueType>Boolean</ValueType>
+				<TriggerLabel>Overtemperature</TriggerLabel>
+				<ControlPageLabel>Overtemperature</ControlPageLabel>
 			</State>
 		</States>
 	</Device>
@@ -66,6 +92,71 @@
 				<ValueType>String</ValueType>
 				<TriggerLabel>Last Update Time</TriggerLabel>
 				<ControlPageLabel>Last Update</ControlPageLabel>
+			</State>
+		</States>
+	</Device>
+
+	<!-- shellyEnergyMeter - one measuring channel of a Shelly EM (two) or 3EM (three).
+	     v1.9.0. Built from Shelly's Gen 1 documents, not yet proven on one. The native
+	     power and energy states (curEnergyLevel, accumEnergyTotal) come from the hidden
+	     Supports... fields, as in Indigo's own Energy Meter example. -->
+	<Device type="custom" id="shellyEnergyMeter" displayStateId="summary">
+		<Name>Shelly EM / 3EM Meter Channel (Gen 1)</Name>
+		<ConfigUI>
+			<Field id="SupportsEnergyMeter" type="checkbox" defaultValue="true" hidden="true"/>
+			<Field id="SupportsEnergyMeterCurPower" type="checkbox" defaultValue="true" hidden="true"/>
+			<Field id="SupportsPowerMeter" type="checkbox" defaultValue="true" hidden="true"/>
+			<Field id="ip_address" type="textfield" defaultValue="">
+				<Label>IP Address:</Label>
+			</Field>
+			<Field id="hlpIp" type="label" fontSize="mini" alignWithControl="true">
+				<Label>Local IP address of the Shelly EM or 3EM (e.g. 192.168.1.245)</Label>
+			</Field>
+			<Field id="channel" type="menu" defaultValue="0">
+				<Label>Meter Channel:</Label>
+				<List>
+					<Option value="0">Channel 1 (the first clamp, or phase A)</Option>
+					<Option value="1">Channel 2 (the second clamp, or phase B)</Option>
+					<Option value="2">Channel 3 (phase C, Shelly 3EM only)</Option>
+				</List>
+			</Field>
+			<Field id="hlpChannel" type="label" fontSize="mini" alignWithControl="true">
+				<Label>A Shelly EM has two channels and a 3EM three; each gets its own device. Plugins -> Shelly Gen 1 -> Discover Gen 1 Shellys makes them for you. The EM's own relay is a Shelly Relay (Gen 1) device.</Label>
+			</Field>
+			<Field id="expected_absent" type="checkbox" defaultValue="false">
+				<Label>Often Unpowered:</Label>
+			</Field>
+		</ConfigUI>
+		<States>
+			<State id="summary">
+				<ValueType>String</ValueType>
+				<TriggerLabel>Summary</TriggerLabel>
+				<ControlPageLabel>Summary</ControlPageLabel>
+			</State>
+			<State id="voltage">
+				<ValueType>Number</ValueType>
+				<TriggerLabel>Voltage</TriggerLabel>
+				<ControlPageLabel>Voltage</ControlPageLabel>
+			</State>
+			<State id="current">
+				<ValueType>Number</ValueType>
+				<TriggerLabel>Current (3EM)</TriggerLabel>
+				<ControlPageLabel>Current</ControlPageLabel>
+			</State>
+			<State id="powerFactor">
+				<ValueType>Number</ValueType>
+				<TriggerLabel>Power Factor (3EM)</TriggerLabel>
+				<ControlPageLabel>Power Factor</ControlPageLabel>
+			</State>
+			<State id="reactivePower">
+				<ValueType>Number</ValueType>
+				<TriggerLabel>Reactive Power (EM)</TriggerLabel>
+				<ControlPageLabel>Reactive Power</ControlPageLabel>
+			</State>
+			<State id="energyReturnedKwh">
+				<ValueType>Number</ValueType>
+				<TriggerLabel>Energy Returned (kWh)</TriggerLabel>
+				<ControlPageLabel>Energy Returned</ControlPageLabel>
 			</State>
 		</States>
 	</Device>

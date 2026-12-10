@@ -512,7 +512,9 @@ def test_a_metered_relay_switches_on_indigos_energy_display_then_fills_it(monkey
     assert "measures power" in logged.lines[-1][1]
     _poll(monkeypatch, _p(), dev, status)
     last = {k["key"]: k for k in dev.batches[-1]}
-    assert set(last) == {"onOffState", "curEnergyLevel", "accumEnergyTotal"}, "one call, one row"
+    # 1.9.0 adds the Plug S's own overpower flag to the same call.
+    assert set(last) == {"onOffState", "curEnergyLevel", "accumEnergyTotal",
+                         "overpower"}, "one call, one row"
     assert last["curEnergyLevel"]["value"] == 41.3 and last["curEnergyLevel"]["uiValue"] == "41.3 W"
     assert last["accumEnergyTotal"]["value"] == 0.044
     assert last["accumEnergyTotal"]["uiValue"] == "0.044 kWh"

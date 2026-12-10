@@ -43,6 +43,10 @@ def plugin():
     p._channel_warned = set()
     p._dev_locks = {}
     p._slot_refusals = {}
+    # v1.9.0 state
+    p._auth_warned = set()
+    p._protection_seen = set()
+    p._emeter_warned = set()
     return p
 
 

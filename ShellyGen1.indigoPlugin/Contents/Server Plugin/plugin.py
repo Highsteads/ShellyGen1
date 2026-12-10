@@ -4,10 +4,19 @@
 # Description: Shelly Gen 1 device integration for Indigo
 #              Supports: every relay of a Gen 1 Shelly (on/off + pulse, power and
 #              energy where the relay has its own meter), Shelly UNI ADC voltage
-# Author:      CliveS & Claude Fable 5.1; Claude Opus 5.5 (1.5.2 - 1.8.0)
-# Date:        07-12-2026
-# Version:     1.8.0
+# Author:      CliveS & Claude Fable 5.1; Claude Opus 5.5 (1.5.2 - 1.8.0); Claude Sonnet 5.5 (1.9.0)
+# Date:        10-12-2026
+# Version:     1.9.0
 #
+# v1.9.0 (10-12-2026): WAVE 2 OF THE COMPETITOR REVIEW. A password for protected
+#   Shellys (HTTP Basic, from IndigoSecrets or Configure, never sent to /shelly);
+#   a Discover Gen 1 Shellys menu that scans the subnet and can make the devices;
+#   button presses from a relay's input (short, long, double, triple and the two
+#   mixed ones) as the Button Pressed trigger, per device, by the Shelly's own
+#   action URLs; overpower and overtemperature flags as states and a trigger;
+#   Shelly EM and 3EM meter channels as a new device type (watts, volts, energy
+#   in and out). Everything here beyond the password is built from Shelly's
+#   documents and not yet proven on this house's hardware.
 # v1.8.0 (07-12-2026): EVERY RELAY, AND ITS METER. A Relay setting on the relay
 #   device (default relay 1, so every existing device is unchanged) reaches every
 #   command, status read and push slot; two devices may share a Shelly on
@@ -141,6 +150,7 @@
 import indigo
 import os as _os
 import sys as _sys
+import base64
 import http.server
 import json
 import re
@@ -177,6 +187,20 @@ try:
     from IndigoSecrets import INDIGO_SERVER_IP as _SECRETS_INDIGO_IP
 except ImportError:
     _SECRETS_INDIGO_IP = ""
+# v1.9.0: a Gen 1 Shelly's login (the same keys ShellyDirect reads), per key so one
+# missing key never blanks the others.
+try:
+    from IndigoSecrets import SHELLY_USERNAME as _SECRETS_SHELLY_USER
+except ImportError:
+    _SECRETS_SHELLY_USER = ""
+try:
+    from IndigoSecrets import SHELLY_PASSWORD as _SECRETS_SHELLY_PASSWORD
+except ImportError:
+    _SECRETS_SHELLY_PASSWORD = ""
+try:
+    from IndigoSecrets import SHELLY_DISCOVERY_SUBNETS as _SECRETS_SUBNETS
+except ImportError:
+    _SECRETS_SUBNETS = ""
 
 PLUGIN_ID   = "com.clives.indigoplugin.shellyg1"
 POLL_SECS   = 30
@@ -194,6 +218,27 @@ PULSE_DEFAULT_SECS = 2    # v1.6.0: the pulse length when an action does not say
 PUSH_PORT_DEFAULT = 8179  # ShellyDirect (Gen 2+) listens on 8178
 PUSH_PATH         = "/shellyG1"
 PUSH_EVENTS       = ("out_on_url", "out_off_url")
+# v1.9.0: a relay's input can also report presses, through the Shelly's own
+# action URLs of these names (Shelly's Gen 1 docs: Shelly 1/1PM, 2.5, i3).
+# btn_on_url and btn_off_url are the switch itself, which out_on_url and
+# out_off_url already cover. The value is the `ev` the pushed address carries.
+PRESS_ACTIONS     = {
+    "shortpush_url":          "short",
+    "longpush_url":           "long",
+    "double_shortpush_url":   "double",
+    "triple_shortpush_url":   "triple",
+    "shortpush_longpush_url": "short_long",
+    "longpush_shortpush_url": "long_short",
+}
+PRESS_KINDS       = {
+    "short":      "a short press",
+    "long":       "a long press",
+    "double":     "a double press",
+    "triple":     "a triple press",
+    "short_long": "a short press then a long one",
+    "long_short": "a long press then a short one",
+}
+ALL_PUSH_ACTIONS  = PUSH_EVENTS + tuple(PRESS_ACTIONS)
 PUSH_MAX_URLS     = 5     # a Gen 1 action holds at most five URLs
 PUSH_CHECK_SECS   = 6 * 3600
 COMMAND_WINDOW    = 10    # an http-sourced change this soon after our command was ours
@@ -304,15 +349,66 @@ def merge_sql_logger_ignore(existing, extra=SQL_LOGGER_CHURN_STATES):
     return ", ".join(current + missing)
 
 
+# ── v1.9.0: a password for protected Shellys ────────────────────────────────
+# A Gen 1 Shelly with a login set wants HTTP Basic authentication on every
+# request except /shelly, which is always open (Shelly's Gen 1 docs). One login
+# serves every Shelly this plugin talks to.
+_AUTH        = {"header": None}
+AUTH_REFUSED = set()      # addresses that answered 401 to their last request
+
+
+def basic_auth_header(user, password):
+    """The Authorization header for a login, or None when there is no password.
+    A blank user name means "admin", the Shelly's own default."""
+    if not password:
+        return None
+    raw = f"{user or 'admin'}:{password}".encode("utf-8")
+    return "Basic " + base64.b64encode(raw).decode("ascii")
+
+
+def set_credentials(user, password):
+    _AUTH["header"] = basic_auth_header(str(user or "").strip(), str(password or ""))
+
+
+def pick_credentials(secret_user, secret_password, prefs):
+    """(user, password): IndigoSecrets first, the Configure dialog when it has no
+    password. A pair is never mixed from the two places."""
+    if secret_password:
+        return str(secret_user or "").strip(), str(secret_password)
+    return (str((prefs or {}).get("shelly_username", "") or "").strip(),
+            str((prefs or {}).get("shelly_password", "") or ""))
+
+
+def auth_refused(host):
+    return host in AUTH_REFUSED
+
+
 def _http_get(url, timeout=HTTP_TIMEOUT):
-    """GET url, return response body string. Returns None on any failure."""
+    """GET url, return response body string. Returns None on any failure.
+
+    v1.9.0: carries the Shelly login when one is set, but never to /shelly (it
+    needs none, and a scan of the subnet must not hand a password to every
+    host that answers). A 401 is remembered against the address so the caller
+    can say why the Shelly is not answering."""
+    parts = urllib.parse.urlparse(url)
+    request = urllib.request.Request(url)
+    header = _AUTH["header"]
+    if header and parts.path != "/shelly":
+        request.add_header("Authorization", header)
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
-            return resp.read().decode("utf-8")
+        with urllib.request.urlopen(request, timeout=timeout) as resp:
+            body = resp.read().decode("utf-8")
+    except urllib.error.HTTPError as exc:
+        if exc.code == 401 and parts.hostname:
+            AUTH_REFUSED.add(parts.hostname)
+        return None
     except (OSError, UnicodeDecodeError):
-        # OSError covers urllib.error.URLError/HTTPError, socket timeouts and connection
+        # OSError covers urllib.error.URLError, socket timeouts and connection
         # failures; UnicodeDecodeError covers a bad body. Real programming errors propagate.
         return None
+    if parts.hostname:
+        AUTH_REFUSED.discard(parts.hostname)
+    return body
 
 
 def _http_get_retry(url, timeout=HTTP_TIMEOUT):
@@ -511,6 +607,90 @@ def coerce_float(value, default):
         return default
 
 
+# ── v1.9.0: Shelly EM and 3EM meter channels ─────────────────────────────────
+
+def emeter_for_channel(status, ch):
+    """One EM or 3EM measuring channel from a Gen 1 /status, or None.
+
+    Returns power (W), the energy used and returned in kWh, and whichever of
+    voltage, reactive power, power factor and current the model reports (EM:
+    reactive; 3EM: pf and current). Shelly's docs give these totals in watt
+    hours (/emeter/{index}), unlike the relay meters' watt-minutes. A channel
+    whose own self-check fails (`is_valid` false) gives nothing."""
+    try:
+        meters = status.get("emeters")
+        if not isinstance(meters, list) or not 0 <= ch < len(meters):
+            return None
+        meter = meters[ch]
+        if not isinstance(meter, dict) or "total" not in meter or meter.get("is_valid") is False:
+            return None
+        out = {"power": float(meter.get("power") or 0.0),
+               "total_kwh": float(meter["total"]) / 1000.0,
+               "returned_kwh": float(meter.get("total_returned") or 0.0) / 1000.0}
+        for source, key in (("voltage", "voltage"), ("reactive", "reactive"),
+                            ("pf", "pf"), ("current", "current")):
+            if meter.get(source) is not None:
+                out[key] = float(meter[source])
+        return out
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+# ── v1.9.0: discovery ────────────────────────────────────────────────────────
+
+MAX_SUBNETS = 4
+# Relays per model, for a Shelly that will not say (a protected one with no
+# password given). From Shelly's Gen 1 docs; a reply from the Shelly itself wins.
+MODEL_RELAYS = {"SHSW-1": 1, "SHSW-PM": 1, "SHSW-L": 1, "SHSW-21": 2, "SHSW-25": 2,
+                "SHSW-44": 4, "SHUNI-1": 2, "SHPLG-1": 1, "SHPLG2-1": 1, "SHPLG-S": 1,
+                "SHPLG-U1": 1, "SHEM": 1, "SHEM-3": 1}
+MODEL_EMETERS = {"SHEM": 2, "SHEM-3": 3}
+
+
+def parse_subnets(text):
+    """(good, bad) from a typed list such as "192.168.1, 10.0.1.0/24": each good
+    one is the first three numbers. Commas, semicolons and spaces all separate."""
+    good, bad = [], []
+    for token in re.split(r"[,;\s]+", str(text or "").strip()):
+        if not token:
+            continue
+        m = re.fullmatch(r"(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:\.\d{1,3}(?:/\d{1,2})?)?", token)
+        if m and all(int(g) <= 255 for g in m.groups()):
+            prefix = ".".join(str(int(g)) for g in m.groups())
+            if prefix not in good:
+                good.append(prefix)
+        else:
+            bad.append(token)
+    return good, bad
+
+
+def gen1_info(body, ip):
+    """What /shelly says about a Gen 1 Shelly, or None for anything else (a Gen 2
+    device answers /shelly too, with a model and a generation and no type code)."""
+    try:
+        data = json.loads(body or "")
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    type_code = data.get("type")
+    mac = normalise_mac(data.get("mac"))
+    if not isinstance(type_code, str) or not type_code.startswith("SH") or not mac:
+        return None
+    return {"ip": ip, "type": type_code, "mac": mac,
+            "auth": as_bool(data.get("auth")), "fw": str(data.get("fw") or "")}
+
+
+def device_name_for(model, mac, kind, number, how_many):
+    """A name for a device discovery makes: the model, the last six of the MAC
+    (what the Shelly's own hostname ends in) and, where there is more than one
+    of a kind, which."""
+    base = f"{model} {mac[-6:]}"
+    if kind == "relay":
+        return base if how_many == 1 else f"{base} relay {number}"
+    return f"{base} meter {number}"
+
+
 class Plugin(indigo.PluginBase):
 
     def __init__(self, pluginId, pluginDisplayName, pluginVersion, pluginPrefs):
@@ -546,6 +726,11 @@ class Plugin(indigo.PluginBase):
         self._channel_warned = set() # dev.ids told their relay is not on the Shelly
         self._dev_locks    = {}      # {dev.id: RLock} one writer of a device's props and energy
         self._slot_refusals = {}     # {(dev.id, ip, relay, action, index): checks it refused}
+        # v1.9.0
+        self._auth_warned  = set()   # dev.ids told their Shelly wants a login
+        self._protection_seen = set()  # dev.ids whose overpower flags have been read once
+        self._emeter_warned = set()  # dev.ids told their meter channel is not on the Shelly
+        self._load_credentials(pluginPrefs)
 
         if install_timestamp_filter:
             self._ts_filter = install_timestamp_filter(self, enabled=self.timestamp_enabled)
@@ -578,13 +763,18 @@ class Plugin(indigo.PluginBase):
     def triggerStopProcessing(self, trigger):
         self.triggers = [t for t in self.triggers if t.id != trigger.id]
 
-    def _fire_trigger(self, type_id, dev_id):
+    def _fire_trigger(self, type_id, dev_id, press=None):
         for trigger in list(self.triggers):
             if trigger.pluginTypeId != type_id:
                 continue
             want = trigger.pluginProps.get("deviceId", "any")
             if want and want != "any" and want != str(dev_id):
                 continue
+            # v1.9.0: a Button Pressed trigger may name one kind of press.
+            if press is not None:
+                want_press = trigger.pluginProps.get("press", "any")
+                if want_press and want_press != "any" and want_press != press:
+                    continue
             try:
                 indigo.trigger.execute(trigger)
             except Exception as exc:
@@ -686,6 +876,8 @@ class Plugin(indigo.PluginBase):
             self._update_relay(dev)
         elif dev.deviceTypeId == "shellyUniADC":
             self._update_adc(dev)
+        elif dev.deviceTypeId == "shellyEnergyMeter":
+            self._update_emeter(dev)
 
     def _fetch_status(self, dev):
         """Fetch /status from the device (one retry). Returns parsed dict or None.
@@ -705,8 +897,11 @@ class Plugin(indigo.PluginBase):
         self._no_ip_warned.discard(dev.id)
         body = _http_get_retry(f"http://{ip}/status")
         if body is None:
+            if auth_refused(ip):
+                self._warn_auth(dev, ip)
             self._note_failure(dev, ip)
             return None
+        self._auth_warned.discard(dev.id)
         try:
             status = json.loads(body)
         except json.JSONDecodeError:
@@ -716,6 +911,29 @@ class Plugin(indigo.PluginBase):
             return None
         self._note_recovery(dev)
         return status
+
+    # ── Password (v1.9.0) ─────────────────────────────────────────────
+
+    def _load_credentials(self, prefs):
+        user, password = pick_credentials(_SECRETS_SHELLY_USER, _SECRETS_SHELLY_PASSWORD, prefs)
+        set_credentials(user, password)
+
+    def _warn_auth(self, dev, ip):
+        """Once per device until it answers: the Shelly wants a login. Said
+        apart from "not answering", because the fix is a setting, not a cable.
+        The password itself is never written to the log."""
+        if dev.id in self._auth_warned:
+            return
+        self._auth_warned.add(dev.id)
+        if _AUTH["header"]:
+            log(f"{dev.name}: the Shelly at {ip} did not accept the username and password "
+                f"this plugin sent. Check them in Plugins -> Shelly Gen 1 -> Configure (or "
+                f"SHELLY_USERNAME and SHELLY_PASSWORD in IndigoSecrets.py) against the login "
+                f"set on the Shelly. One login is used for every Shelly.", level="WARNING")
+        else:
+            log(f"{dev.name}: the Shelly at {ip} asks for a username and password. Enter "
+                f"them in Plugins -> Shelly Gen 1 -> Configure, or set SHELLY_USERNAME and "
+                f"SHELLY_PASSWORD in IndigoSecrets.py.", level="WARNING")
 
     # ── Identity by MAC (v1.6.0) ──────────────────────────────────────
 
@@ -827,7 +1045,8 @@ class Plugin(indigo.PluginBase):
     def _slot(dev):
         """What a device is on its Shelly: the kind of device and, for a relay,
         which relay. Two devices with the same slot on one Shelly are copies."""
-        ch = relay_channel(dev.pluginProps) if dev.deviceTypeId == "shellyRelay" else 0
+        ch = (relay_channel(dev.pluginProps)
+              if dev.deviceTypeId in ("shellyRelay", "shellyEnergyMeter") else 0)
         return dev.deviceTypeId, ch
 
     def _address_conflict(self, ip, dev, mac):
@@ -977,6 +1196,8 @@ class Plugin(indigo.PluginBase):
             kv.append({"key": "lastChangedBy", "value": who})
         # v1.8.0: power and energy, in the same call so SQL Logger keeps one row.
         kv += self._meter_states(dev, status, ch, after)
+        # v1.9.0: the Shelly's overpower and overtemperature flags.
+        kv += self._protection_states(dev, relay, status, after)
         # v1.7.0: never clears the error state; only _note_recovery does.
         dev.updateStatesOnServer(kv, clearErrorState=False)
         if moved and who and who != "Indigo":
@@ -986,6 +1207,38 @@ class Plugin(indigo.PluginBase):
             after.append(lambda: self._fire_trigger("switchedOutsideIndigo", dev_id))
         if self.debug:
             log(f"{dev.name}: {'ON' if is_on else 'OFF'}")
+
+    def _protection_states(self, dev, relay, status, after):
+        """The overpower and overtemperature flags as state writes, and a trigger
+        and a WARNING when one goes from clear to set.
+
+        Read from the relay and, for overtemperature, the device (Shelly's docs:
+        the 2.5 carries it on each relay, the 1PM at the top of /status). Only a
+        flag the Shelly reports is written. The first reading after the plugin
+        starts only records: a flag still set from before is not a new trip."""
+        flags = {}
+        if "overpower" in relay:
+            flags["overpower"] = bool(relay["overpower"])
+        if "overtemperature" in relay:
+            flags["overtemperature"] = bool(relay["overtemperature"])
+        elif "overtemperature" in status:
+            flags["overtemperature"] = bool(status["overtemperature"])
+        if not flags:
+            return []
+        seen = dev.id in self._protection_seen
+        self._protection_seen.add(dev.id)
+        tripped = [name for name in ("overpower", "overtemperature")
+                   if flags.get(name) and seen and not as_bool(dev.states.get(name))]
+        if tripped:
+            words = {"overpower": "an overpower condition, which means whatever it switches "
+                                  "drew more power than the Shelly allows",
+                     "overtemperature": "overtemperature, which means the Shelly itself has "
+                                        "overheated"}
+            name, dev_id = dev.name, dev.id
+            text = join_words([words[t] for t in tripped])
+            after.append(lambda: log(f'"{name}" has reported {text}.', level="WARNING"))
+            after.append(lambda: self._fire_trigger("protectionTripped", dev_id))
+        return [{"key": k, "value": v} for k, v in flags.items()]
 
     def _log_activity(self, message):
         """Routine narration: this plugin's own log, or the event log on request.
@@ -1046,6 +1299,13 @@ class Plugin(indigo.PluginBase):
         if reading is None:
             return []
         watts, watt_minutes = reading
+        return self._native_energy_states(dev, watts, watt_minutes / WATT_MINUTES_PER_KWH, after)
+
+    def _native_energy_states(self, dev, watts, counter_kwh, after):
+        """Indigo's native power and energy states from a reading: watts, and
+        the Shelly's own energy counter in kWh (which starts again from nought
+        when the Shelly restarts, so the total is carried here). Used for relay
+        meters and for EM and 3EM channels alike."""
         props = dev.pluginProps
         if not as_bool(props.get("SupportsEnergyMeter")):
             # Indigo adds the two native states as these props change; the
@@ -1061,7 +1321,7 @@ class Plugin(indigo.PluginBase):
             fresh = as_bool(props.get("energy_restart"))
             base  = 0.0 if fresh else coerce_float(props.get("energy_base_kwh"), 0.0)
             prev  = None if fresh else coerce_float(dev.states.get("accumEnergyTotal"), None)
-            total, new_base = accumulate_energy(watt_minutes / WATT_MINUTES_PER_KWH, base, prev)
+            total, new_base = accumulate_energy(counter_kwh, base, prev)
             if new_base is not None:
                 self._log_activity(f'"{dev.name}": the Shelly restarted and its energy count '
                                    f'began again from nought; the total carries on from '
@@ -1071,6 +1331,72 @@ class Plugin(indigo.PluginBase):
             kv.append({"key": "accumEnergyTotal", "value": round(total, 3),
                        "uiValue": f"{total:.3f} kWh"})
         return kv
+
+    # ── Shelly EM and 3EM meter channels (v1.9.0) ─────────────────────
+
+    def _update_emeter(self, dev):
+        status = self._fetch_status(dev)
+        if status is None:
+            return
+        ch = relay_channel(dev.pluginProps)
+        reading = emeter_for_channel(status, ch)
+        if reading is None:
+            self._warn_no_such_emeter(dev, ch, status)
+            return
+        self._emeter_warned.discard(dev.id)
+        after = []
+        try:
+            with self._dev_lock(dev.id):
+                self._write_emeter_reading(dev.id, reading, after)
+        finally:
+            for job in after:
+                try:
+                    job()
+                except Exception as exc:
+                    log(f"{dev.name}: a follow-up to its reading failed: {exc}", level="WARNING")
+
+    def _warn_no_such_emeter(self, dev, ch, status):
+        """Said once: the channel is not on the Shelly. A channel that is there
+        but reads as not valid (an unwired 3EM phase) is not a fault to report."""
+        meters = status.get("emeters")
+        count = len(meters) if isinstance(meters, list) else 0
+        if ch < count:
+            self.logger.debug(f"{dev.name}: meter channel {ch + 1} reports no valid reading")
+            return
+        if dev.id in self._emeter_warned:
+            return
+        self._emeter_warned.add(dev.id)
+        ip = dev.pluginProps.get("ip_address", "").strip()
+        has = (f"{number_in_words(count)} meter channel" + ("" if count == 1 else "s")
+               if count else "no meter channels")
+        log(f"{dev.name}: it is set to meter channel {ch + 1}, but the Shelly at {ip} has "
+            f"{has}. Open the device and choose another channel, or remove it.",
+            level="WARNING")
+
+    def _write_emeter_reading(self, dev_id, reading, after):
+        dev = indigo.devices[dev_id]
+        watts = reading["power"]
+        volts = reading.get("voltage")
+        kv = []
+        if volts is not None:
+            kv.append({"key": "voltage", "value": volts, "uiValue": f"{volts:.1f} V"})
+        if "reactive" in reading:
+            kv.append({"key": "reactivePower", "value": reading["reactive"],
+                       "uiValue": f"{reading['reactive']:.1f} var"})
+        if "current" in reading:
+            kv.append({"key": "current", "value": reading["current"],
+                       "uiValue": f"{reading['current']:.2f} A"})
+        if "pf" in reading:
+            kv.append({"key": "powerFactor", "value": reading["pf"],
+                       "uiValue": f"{reading['pf']:.2f}"})
+        kv.append({"key": "energyReturnedKwh", "value": round(reading["returned_kwh"], 3),
+                   "uiValue": f"{reading['returned_kwh']:.3f} kWh"})
+        kv.append({"key": "summary", "value": (f"{watts:.0f} W at {volts:.0f} V"
+                                               if volts is not None else f"{watts:.0f} W")})
+        kv += self._native_energy_states(dev, watts, reading["total_kwh"], after)
+        dev.updateStatesOnServer(kv, clearErrorState=False)
+        if self.debug:
+            log(f"{dev.name}: {watts:.1f} W")
 
     def _enable_metering(self, dev):
         """Switch on Indigo's own power and energy display for a metered relay."""
@@ -1121,7 +1447,8 @@ class Plugin(indigo.PluginBase):
         """Learn which Shelly a relay device is on, once, from /shelly. A model
         and relay not proven on this house's hardware gets one INFO line asking
         for a report (the estate rule for parts built from the documents)."""
-        if dev.deviceTypeId != "shellyRelay" or dev.pluginProps.get("shelly_type"):
+        if (dev.deviceTypeId not in ("shellyRelay", "shellyEnergyMeter")
+                or dev.pluginProps.get("shelly_type")):
             return
         ip = dev.pluginProps.get("ip_address", "").strip()
         if not ip or dev.id in self._wrong_device:
@@ -1137,8 +1464,9 @@ class Plugin(indigo.PluginBase):
             return
         props = self._update_props(dev, {"shelly_type": type_code})
         ch = relay_channel(props)
-        if (type_code, ch) not in PROVEN_RELAYS:
-            log(f"{dev.name} is relay {ch + 1} of a {model_name(type_code)}. This plugin was "
+        which = "relay" if dev.deviceTypeId == "shellyRelay" else "meter channel"
+        if dev.deviceTypeId == "shellyEnergyMeter" or (type_code, ch) not in PROVEN_RELAYS:
+            log(f"{dev.name} is {which} {ch + 1} of a {model_name(type_code)}. This plugin was "
                 f"built for it from Shelly's own documents and has not yet been proven on one. "
                 f"If it works for you, or does not, please say so on the Indigo forum or at "
                 f"github.com/Highsteads/ShellyGen1, so it can be marked as proven.")
@@ -1285,8 +1613,10 @@ class Plugin(indigo.PluginBase):
 
     def showPluginInfo(self, valuesDict=None, typeId=None):
         extras = [
-            ("Supported Devices:", "Gen 1 relays (any relay, with power where metered), "
-                                   "Shelly UNI ADC"),
+            ("Supported Devices:", "Gen 1 relays (any relay, with power where metered, "
+                                   "button presses, overpower flags), Shelly EM / 3EM meter "
+                                   "channels, Shelly UNI ADC"),
+            ("Shelly Login:", "set" if _AUTH["header"] else "none"),
             ("Timestamps in Log:", "ON" if self.timestamp_enabled else "OFF"),
         ]
         if log_startup_banner:
@@ -1310,6 +1640,8 @@ class Plugin(indigo.PluginBase):
         if not userCancelled:
             self.debug = valuesDict.get("showDebugInfo", False)
             self.log_activity = bool(valuesDict.get("logActivityToEventLog", False))
+            self._load_credentials(valuesDict)           # v1.9.0
+            self._auth_warned.clear()
             old = (self.push_enabled, self.push_port, self.server_ip)
             self._load_push_prefs(valuesDict)
             new = (self.push_enabled, self.push_port, self.server_ip)
@@ -1447,6 +1779,179 @@ class Plugin(indigo.PluginBase):
             n += 1
         return f"{wanted} ({n})"
 
+    # ── Discovery (v1.9.0) ────────────────────────────────────────────
+
+    def _default_subnets(self):
+        """Where to look when the user has not said: SHELLY_DISCOVERY_SUBNETS,
+        else the Indigo server's own subnet, else the subnets of the devices
+        already made."""
+        good, _bad = parse_subnets(_SECRETS_SUBNETS)
+        if not good:
+            good, _bad = parse_subnets(self.server_ip)
+        if not good:
+            seen = []
+            try:
+                for dev in indigo.devices.iter("self"):
+                    got, _b = parse_subnets(dev.pluginProps.get("ip_address", ""))
+                    seen += [g for g in got if g not in seen]
+            except Exception as exc:
+                self.logger.debug(f"default subnets: {exc}")
+            good = seen
+        return good[:MAX_SUBNETS]
+
+    def getMenuActionConfigUiValues(self, menuId):
+        values = indigo.Dict()
+        if menuId == "menuDiscover":
+            values["subnets"] = ", ".join(self._default_subnets())
+            values["addDevices"] = False
+        return values, indigo.Dict()
+
+    def menuDiscover(self, valuesDict=None, typeId=""):
+        """Scan the subnets typed in the dialog for Gen 1 Shellys. Off the menu
+        thread: 254 addresses a subnet take several seconds."""
+        valuesDict = valuesDict or {}
+        good, bad = parse_subnets(valuesDict.get("subnets", ""))
+        errors = indigo.Dict()
+        if bad:
+            errors["subnets"] = (f"Not understood: {', '.join(bad)}. Type the first three "
+                                 f"numbers of each subnet, for example 192.168.1.")
+        elif not good:
+            errors["subnets"] = "Type at least one subnet, for example 192.168.1."
+        elif len(good) > MAX_SUBNETS:
+            errors["subnets"] = f"Up to {number_in_words(MAX_SUBNETS)} subnets at a time."
+        if len(errors):
+            return False, valuesDict, errors
+        add = as_bool(valuesDict.get("addDevices"))
+        threading.Thread(target=self._discover, args=(good, add), daemon=True).start()
+        return True
+
+    def _discover(self, prefixes, add):
+        """Find Gen 1 Shellys on the subnets and say what each is. With `add`,
+        make the devices for those this plugin supports and has no device for.
+        Never stops the plugin: a failure is one WARNING."""
+        try:
+            self._discover_inner(prefixes, add)
+        except Exception as exc:
+            log(f"Discover Gen 1 Shellys stopped: {exc}", level="WARNING")
+
+    def _discover_inner(self, prefixes, add):
+        where = join_words([f"{p}.x" for p in prefixes])
+        log(f"Looking for Gen 1 Shellys on {where}. This takes a few seconds.")
+        hosts = [f"{p}.{i}" for p in prefixes for i in range(1, 255)]
+
+        def probe(host):
+            return gen1_info(_http_get(f"http://{host}/shelly", timeout=SCAN_TIMEOUT), host)
+
+        found = scan_hosts(hosts, probe)
+        if not found:
+            log(f"No Gen 1 Shellys answered on {where}. Gen 2 and newer Shellys belong to "
+                f"the Shelly Direct plugin.")
+            return
+        found.sort(key=lambda i: tuple(int(n) for n in i["ip"].split(".")))
+        by_mac = {}
+        for dev in indigo.devices.iter("self"):
+            mac = normalise_mac(dev.pluginProps.get("mac_address", ""))
+            if mac:
+                by_mac.setdefault(mac, []).append(dev.name)
+        count = len(found)
+        log(f"Found {number_in_words(count)} Gen 1 Shelly" + ("" if count == 1 else "s")
+            + f" on {where}.")
+        to_make = []
+        for info in found:
+            model = model_name(info["type"])
+            known = by_mac.get(info["mac"])
+            if known:
+                log(f"{info['ip']} is a {model} and already has a device ({join_words(known)}).")
+            elif info["type"] in MODEL_RELAYS:
+                extra = " It is password protected." if info["auth"] else ""
+                log(f"{info['ip']} is a {model} and has no device yet.{extra}")
+                to_make.append(info)
+            else:
+                log(f"{info['ip']} is {model}, which is not supported by this plugin yet, "
+                    f"so no device can be made for it.")
+        if not to_make:
+            return
+        if not add:
+            log("To make devices for the ones with none, choose Discover Gen 1 Shellys "
+                "again and tick the box to make them.")
+            return
+        folder = self._default_folder()
+        made = []
+        for info in to_make:
+            try:
+                made += self._make_discovered_devices(info, folder)
+            except Exception as exc:
+                log(f"{info['ip']}: could not make its devices: {exc}", level="WARNING")
+        if made:
+            log("Made " + ("a new device" if len(made) == 1 else
+                           f"{number_in_words(len(made))} new devices")
+                + ": " + join_words(made) + ".")
+            log("Each new device checks its Shelly when it starts and logs a line if its "
+                "model has not been proven yet. A device that reports button presses "
+                "needs that ticked in its own settings.")
+
+    @staticmethod
+    def _default_folder():
+        """New devices go where this plugin's first device already is."""
+        for dev in indigo.devices.iter("self"):
+            return getattr(dev, "folderId", 0) or 0
+        return 0
+
+    def _make_discovered_devices(self, info, folder):
+        """The relay devices (and, for an EM or 3EM, meter devices) for one new
+        Shelly. The number of each comes from the Shelly when it will say, and
+        from the model when it is protected and no password has been given. A
+        Shelly set to drive a roller blind has no relays and gets nothing."""
+        ip, type_code, mac = info["ip"], info["type"], info["mac"]
+        model = model_name(type_code)
+        status = None
+        if not info["auth"] or _AUTH["header"]:
+            try:
+                status = json.loads(_http_get_retry(f"http://{ip}/status") or "")
+            except ValueError:
+                status = None
+        if not isinstance(status, dict):
+            status = None
+            if info["auth"]:
+                log(f"{ip}: this {model} asks for a password, so the number of relays comes "
+                    f"from the model. Enter its password in Plugins -> Shelly Gen 1 -> "
+                    f"Configure so the plugin can read it.", level="WARNING")
+        relays = MODEL_RELAYS.get(type_code, 0)
+        meters = MODEL_EMETERS.get(type_code, 0)
+        if status is not None:
+            if isinstance(status.get("relays"), list):
+                relays = len(status["relays"])
+            elif "rollers" in status:
+                log(f"{ip} ({model}) is set up to drive a roller blind, not relays, so no "
+                    f"devices were made for it.", level="WARNING")
+                return []
+            if isinstance(status.get("emeters"), list):
+                meters = len(status["emeters"])
+        relays = min(relays, MAX_CHANNEL + 1)
+        names = []
+        for ch in range(relays):
+            names.append(self._create_discovered(
+                device_name_for(model, mac, "relay", ch + 1, relays + meters if meters else relays),
+                "shellyRelay", ip, mac, ch, folder))
+        for ch in range(meters):
+            names.append(self._create_discovered(
+                device_name_for(model, mac, "meter", ch + 1, meters),
+                "shellyEnergyMeter", ip, mac, ch, folder))
+        return names
+
+    def _create_discovered(self, wanted, type_id, ip, mac, ch, folder):
+        name = self._free_name(wanted)
+        props = {"ip_address": ip, "channel": str(ch), "mac_address": mac,
+                 "expected_absent": False}
+        if type_id == "shellyEnergyMeter":
+            props.update({"SupportsEnergyMeter": True, "SupportsEnergyMeterCurPower": True,
+                          "SupportsPowerMeter": True, "energy_restart": True})
+        indigo.device.create(protocol=indigo.kProtocol.Plugin, name=name,
+                             description=f"Found by Discover Gen 1 Shellys at {ip}",
+                             pluginId=self.pluginId, deviceTypeId=type_id,
+                             props=props, folder=folder)
+        return name
+
     def validatePrefsConfigUi(self, valuesDict):
         errors = indigo.Dict()
         try:
@@ -1487,7 +1992,8 @@ class Plugin(indigo.PluginBase):
             valuesDict["ip_address"] = ip
             # v1.6.1: two devices of the same kind cannot share a Shelly.
             # v1.8.0: two relay devices can, as long as they drive different relays.
-            channel = relay_channel(valuesDict) if typeId == "shellyRelay" else None
+            channel = (relay_channel(valuesDict)
+                       if typeId in ("shellyRelay", "shellyEnergyMeter") else None)
             if channel is not None:
                 valuesDict["channel"] = str(channel)
             owner = self._address_owner(ip, devId, typeId, channel)
@@ -1495,8 +2001,11 @@ class Plugin(indigo.PluginBase):
                 errors["ip_address"] = (f"{ip} is already \"{owner}\". Give this device "
                                         f"its own Shelly's address."
                                         if channel is None else
-                                        f"Relay {channel + 1} of the Shelly at {ip} is already "
-                                        f"\"{owner}\". Choose another relay or another Shelly.")
+                                        f"{'Meter channel' if typeId == 'shellyEnergyMeter' else 'Relay'} "
+                                        f"{channel + 1} of the Shelly at {ip} is already "
+                                        f"\"{owner}\". Choose another "
+                                        f"{'channel' if typeId == 'shellyEnergyMeter' else 'relay'} "
+                                        f"or another Shelly.")
             else:
                 # v1.6.1: a new address means a different Shelly, so the stored
                 # MAC no longer applies. Kept, it made the plugin move the device
@@ -1576,7 +2085,7 @@ class Plugin(indigo.PluginBase):
         except (ValueError, AttributeError):
             return
         removed = False
-        for name in PUSH_EVENTS:
+        for name in ALL_PUSH_ACTIONS:
             slot = next((a for a in actions.get(name, []) if a.get("index", 0) == ch), None)
             if not slot or not any(plugin_push_url(u) for u in slot.get("urls", [])):
                 continue
@@ -1592,7 +2101,7 @@ class Plugin(indigo.PluginBase):
         Shelly's other relays - left there when the device's relay setting was
         changed. The listener refuses them anyway; this keeps the slots tidy
         and frees their room. Other devices' URLs and everyone else's stay."""
-        for name in PUSH_EVENTS:
+        for name in ALL_PUSH_ACTIONS:
             for slot in actions.get(name, []) or []:
                 index = slot.get("index", 0)
                 urls = slot.get("urls", []) or []
@@ -1713,36 +2222,67 @@ class Plugin(indigo.PluginBase):
             if slot is None:
                 continue
             want = self._push_url(dev, "on" if name == "out_on_url" else "off")
-            current = slot.get("urls", []) or []
-            foreign = [u for u in current if not plugin_push_url(u)]
-            # v1.6.1: a slot someone switched OFF while it holds their own URLs
-            # is theirs. Enabling it for ours would switch theirs back on.
-            if not slot.get("enabled") and foreign:
-                if (dev.id, name) not in self._slot_warned:
-                    self._slot_warned.add((dev.id, name))
-                    log(f"{dev.name}: its {name} action is switched off and holds other "
-                        f"addresses, so push was not added there. Clear or enable it in the "
-                        f"Shelly's own settings to use push.", level="WARNING")
-                continue
-            urls = merge_action_urls(current, want)
-            if urls is None and slot.get("enabled"):
-                continue
-            urls = urls if urls is not None else current
-            dropped = [u for u in foreign if u not in urls]
-            if dropped:
-                log(f"{dev.name}: its {name} action was full, so {join_urls(dropped)} "
-                    f"was removed to make room for Indigo's", level="WARNING")
-            resp = _http_get(f"http://{ip}/settings/actions?"
-                             + action_query(name, urls, index=ch))
-            # The reply carries the list as saved. Believe that, not the fact
-            # that it answered: a query the device misread was accepted and
-            # changed nothing (found live while building this).
-            if want not in saved_action_urls(resp, name, ch):
-                log(f"{dev.name}: could not set its {name} push address", level="WARNING")
-                continue
-            changed.append(name)
+            if self._push_slot(dev, ip, ch, name, slot, want):
+                changed.append(name)
         if changed:
             log(f"{dev.name}: now tells Indigo the moment it switches")
+        self._ensure_press_slots(dev, ip, ch, actions)
+
+    def _push_slot(self, dev, ip, ch, name, slot, want):
+        """Make `want` one of the URLs of one action slot, keeping the others.
+        True when the slot was written, False when nothing was needed or it
+        could not be done (said in the log)."""
+        current = slot.get("urls", []) or []
+        foreign = [u for u in current if not plugin_push_url(u)]
+        # v1.6.1: a slot someone switched OFF while it holds their own URLs
+        # is theirs. Enabling it for ours would switch theirs back on.
+        if not slot.get("enabled") and foreign:
+            if (dev.id, name) not in self._slot_warned:
+                self._slot_warned.add((dev.id, name))
+                log(f"{dev.name}: its {name} action is switched off and holds other "
+                    f"addresses, so push was not added there. Clear or enable it in the "
+                    f"Shelly's own settings to use push.", level="WARNING")
+            return False
+        urls = merge_action_urls(current, want)
+        if urls is None and slot.get("enabled"):
+            return False
+        urls = urls if urls is not None else current
+        dropped = [u for u in foreign if u not in urls]
+        if dropped:
+            log(f"{dev.name}: its {name} action was full, so {join_urls(dropped)} "
+                f"was removed to make room for Indigo's", level="WARNING")
+        resp = _http_get(f"http://{ip}/settings/actions?"
+                         + action_query(name, urls, index=ch))
+        # The reply carries the list as saved. Believe that, not the fact
+        # that it answered: a query the device misread was accepted and
+        # changed nothing (found live while building this).
+        if want not in saved_action_urls(resp, name, ch):
+            log(f"{dev.name}: could not set its {name} push address", level="WARNING")
+            return False
+        return True
+
+    def _ensure_press_slots(self, dev, ip, ch, actions):
+        """v1.9.0: point the relay's press actions at the plugin when the device
+        asks for press reports, and take our addresses out of them when it does
+        not. Only the slots this Shelly has are touched (a Plug has none)."""
+        report = as_bool(dev.pluginProps.get("report_presses"))
+        changed = False
+        for name, kind in PRESS_ACTIONS.items():
+            slot = next((a for a in actions.get(name, []) or []
+                         if isinstance(a, dict) and a.get("index", 0) == ch), None)
+            if slot is None:
+                continue
+            if report:
+                if self._push_slot(dev, ip, ch, name, slot, self._push_url(dev, kind)):
+                    changed = True
+                continue
+            urls = slot.get("urls", []) or []
+            if any(push_url_dev_id(u) == dev.id for u in urls):
+                keep = [u for u in urls if push_url_dev_id(u) != dev.id]
+                self._clear_slot(dev, ip, name, ch, keep, bool(keep) and slot.get("enabled"),
+                                 lambda u: push_url_dev_id(u) == dev.id)
+        if changed:
+            log(f"{dev.name}: now reports button presses to Indigo")
 
     def _start_push_server(self):
         plugin = self
@@ -1793,7 +2333,7 @@ class Plugin(indigo.PluginBase):
             self.logger.debug(f"push for {dev.name} from {sender} ignored (not its address)")
             return 409
         turn = query.get("ev", [""])[0]
-        if turn not in ("on", "off"):
+        if turn not in ("on", "off") and turn not in PRESS_KINDS:
             return 400
         # v1.8.0: a push names its relay (none means relay 0, the 1.6 form). One
         # from a slot this device no longer drives is not about this device.
@@ -1803,6 +2343,8 @@ class Plugin(indigo.PluginBase):
             return 400
         if ch != relay_channel(dev.pluginProps):
             return 409
+        if turn in PRESS_KINDS:
+            return self._handle_press(dev, turn)
         is_on = turn == "on"
         self._push_at[dev.id] = time.time()
         if bool(dev.states.get("onOffState")) != is_on:
@@ -1815,3 +2357,19 @@ class Plugin(indigo.PluginBase):
         threading.Thread(target=self._safe_update, args=(dev.id,), daemon=True).start()
         return 200
 
+    def _handle_press(self, dev, kind):
+        """v1.9.0: a press reported by the Shelly's input. Only a device that asked
+        for press reports takes one. The states are written first, so a trigger's
+        actions can read them; the trigger itself runs off the listener's thread."""
+        if not as_bool(dev.pluginProps.get("report_presses")):
+            return 409
+        words = PRESS_KINDS[kind]
+        dev.updateStatesOnServer([
+            {"key": "lastPress", "value": words},
+            {"key": "lastPressAt", "value": datetime.now().strftime("%d-%m-%Y %H:%M:%S")},
+        ], clearErrorState=False)
+        self._log_activity(f'"{dev.name}" had {words}')
+        dev_id = dev.id
+        threading.Thread(target=lambda: self._fire_trigger("buttonPressed", dev_id, press=kind),
+                         daemon=True).start()
+        return 200

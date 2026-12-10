@@ -37,10 +37,12 @@ Leave everything else as it is to start with, and click **Save**. Every setting 
 2. Set **Type** to **Shelly Gen 1**, then pick the model:
    - **Shelly Relay (Gen 1)** for a Shelly 1 or another relay, then choose which **Relay** if your Shelly has more than one
    - **Shelly UNI ADC (Gen 1)** for a Shelly UNI whose voltage input you want to read
+   - **Shelly EM / 3EM Meter Channel (Gen 1)** for one measuring channel of an EM or 3EM
 3. Type the Shelly's network address into **IP Address**.
 4. Tick **Often Unpowered** only if the Shelly is away or switched off much of the time, like one in a car. The [Settings](settings.md) page explains what it changes.
 5. Click **Save**.
-6. For a Shelly with more than one relay, choose **Plugins → Shelly Gen 1 → Add Devices for Other Relays** to make a device for each of the others.
+6. Or skip steps 1 to 5 and choose **Plugins → Shelly Gen 1 → Discover Gen 1 Shellys**, tick **Make Devices**, and click **Scan**. The plugin finds the Gen 1 Shellys on your network and makes a device for each relay. If a Shelly has a password, enter it in **Configure** first.
+7. For a Shelly with more than one relay, choose **Plugins → Shelly Gen 1 → Add Devices for Other Relays** to make a device for each of the others.
 
 ## 4. Check it works
 
