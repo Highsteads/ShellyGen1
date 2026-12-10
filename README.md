@@ -20,7 +20,7 @@ This plugin lets [Indigo](https://www.indigodomo.com) control the Shelly devices
 - **Reports button presses** from a relay's input — short, long, double, triple and the two mixed ones — as a **Button Pressed** trigger, once you tick that on the device.
 - **Warns of overpower and overtemperature** with a trigger, a line in the log, and two states on the relay.
 - **Finds your Shellys for you.** **Plugins → Shelly Gen 1 → Discover Gen 1 Shellys** scans your network, says what it found, and can make the devices.
-- **Works with a Shelly that has a password.** Put the login in `IndigoSecrets.py` or in Configure, and the plugin signs in to every Shelly with it.
+- **Works with a Shelly that has a password.** Put the login in `IndigoSecrets.py` or in Configure, and the plugin signs in with it, but only to a Shelly that says it has a login.
 - **Pulses a relay** on for the number of seconds you choose and off again, which is what most garage door openers need. The Shelly does the timing, so it switches off on time even if Indigo is busy.
 - **Reads the voltage on a Shelly UNI** every 30 seconds, with the date and time of the reading. I use it to watch the car's 12 volt battery.
 - **Knows each Shelly by the number it was made with,** so if your router gives a Shelly a new address the plugin finds it again, and it never switches the wrong one.
@@ -60,7 +60,7 @@ For the newer Plus, Pro, Gen 3 and Gen 4 Shellys, use my other plugin, [Shelly D
 
 1. Open **Plugins → Shelly Gen 1 → Configure**, fill in **Indigo Server IP** with the network address of the Mac that runs Indigo, and click **Save**. The relays use it to tell Indigo when they switch.
 2. Create a **New Device**, choose **Shelly Gen 1** and the model, and type in the Shelly's network address — the four numbers, such as `192.168.1.20`, that the Shelly app shows. Or choose **Plugins → Shelly Gen 1 → Discover Gen 1 Shellys**, tick **Make Devices**, and let the plugin find them and make the devices.
-   If a Shelly has a password, enter it in Configure (or `SHELLY_USERNAME` and `SHELLY_PASSWORD` in `IndigoSecrets.py`) first.
+   If a Shelly has a password, enter it in Configure (or `SHELLY_GEN1_USERNAME` and `SHELLY_GEN1_PASSWORD` in `IndigoSecrets.py`, which are separate from Shelly Direct's login) first.
 3. Switch the relay at the wall or in the Shelly app, and Indigo should show the change within a second.
 
 The [full guide](https://highsteads.github.io/ShellyGen1/) goes through each step, explains every setting, and covers what to do if something does not work.

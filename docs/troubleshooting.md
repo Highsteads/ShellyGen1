@@ -19,7 +19,7 @@ When it answers again, the red clears by itself and the log says it is back.
 
 ## The log says a Shelly "asks for a username and password"
 
-The Shelly has a login set and the plugin has none to give. Enter it in **Plugins → Shelly Gen 1 → Configure**, or set `SHELLY_USERNAME` and `SHELLY_PASSWORD` in `IndigoSecrets.py`, then save. If the line says the Shelly "did not accept" the login, the login is wrong, or this Shelly has a different one from the others. The plugin uses one login for every Shelly. The password is never written to the log.
+The Shelly has a login set and the plugin has none to give. Enter it in **Plugins → Shelly Gen 1 → Configure**, or set `SHELLY_GEN1_USERNAME` and `SHELLY_GEN1_PASSWORD` in `IndigoSecrets.py`, then save. If the line says the Shelly "did not accept" the login, the login is wrong, or this Shelly has a different one from the others. The plugin uses one login for every Shelly that asks for one. The password is never written to the log.
 
 ## A device shows "wrong device"
 

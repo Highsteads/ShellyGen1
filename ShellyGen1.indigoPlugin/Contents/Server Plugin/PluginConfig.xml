@@ -31,7 +31,7 @@
 
 	<Field id="sepLogin" type="separator"/>
 	<Field id="hlpLogin" type="label" fontSize="mini">
-		<Label>Only for Shellys that have a login set. SHELLY_USERNAME and SHELLY_PASSWORD in IndigoSecrets.py are read first; these two fields are the fallback. One login is used for every Shelly, so set the same one on each. With no password the plugin sends none. A blank user name means admin, the Shelly's own default.</Label>
+		<Label>Only for Shellys that have a login set. SHELLY_GEN1_USERNAME and SHELLY_GEN1_PASSWORD in IndigoSecrets.py are read first; these two fields are the fallback. They are separate from the Shelly Direct login. One login is used for every Shelly that asks for one, so set the same one on each. The plugin sends it only to a Shelly that says it has a login, and sends none if you leave the password blank. A blank user name means admin, the Shelly's own default.</Label>
 	</Field>
 	<Field id="shelly_username" type="textfield" defaultValue="">
 		<Label>Shelly User Name:</Label>

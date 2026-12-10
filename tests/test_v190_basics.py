@@ -88,9 +88,11 @@ def logged(monkeypatch):
 def clean_credentials():
     MOD.set_credentials("", "")
     MOD.AUTH_REFUSED.clear()
+    MOD.AUTH_HOSTS.clear()
     yield
     MOD.set_credentials("", "")
     MOD.AUTH_REFUSED.clear()
+    MOD.AUTH_HOSTS.clear()
 
 
 def _xml(name):
@@ -142,6 +144,7 @@ def test_requests_carry_the_password_except_the_open_shelly_endpoint(monkeypatch
         return _Reply()
     monkeypatch.setattr(MOD.urllib.request, "urlopen", fake_urlopen)
     MOD.set_credentials("admin", "s3cret")
+    MOD.AUTH_HOSTS["192.168.1.28"] = True
     MOD._http_get("http://192.168.1.28/status")
     MOD._http_get("http://192.168.1.28/shelly")
     assert seen[0][1] == MOD.basic_auth_header("admin", "s3cret")
@@ -193,7 +196,7 @@ def test_the_configure_dialog_and_secrets_template_carry_the_password():
     assert secure[0].get("secure") == "true"
     with open(os.path.join(SERVER, "IndigoSecrets_example.py"), encoding="utf-8") as fh:
         text = fh.read()
-    assert "SHELLY_USERNAME" in text and "SHELLY_PASSWORD" in text
+    assert "SHELLY_GEN1_USERNAME" in text and "SHELLY_GEN1_PASSWORD" in text
 
 
 # ── discovery ────────────────────────────────────────────────────────────────
@@ -711,3 +714,110 @@ def test_the_meter_device_type_is_declared_with_native_energy_props():
     assert {"summary", "voltage", "current", "powerFactor", "reactivePower",
             "energyReturnedKwh"} <= states
     assert "curEnergyLevel" not in states and "accumEnergyTotal" not in states, "native states"
+
+
+# ── the login goes only to a Shelly that wants one (audit of 1.9.0) ──────────
+
+def _record(monkeypatch, replies):
+    """urlopen stub: replies maps a path to a body or an HTTP status int."""
+    seen = []
+
+    def fake(req, timeout=None):
+        seen.append((req.full_url, req.get_header("Authorization")))
+        path = "/" + req.full_url.split("/", 3)[3]
+        reply = replies(path, req.get_header("Authorization")) if callable(replies) else replies[path]
+        if isinstance(reply, int):
+            raise MOD.urllib.error.HTTPError(req.full_url, reply, "x", {}, None)
+        return _Reply(reply)
+    monkeypatch.setattr(MOD.urllib.request, "urlopen", fake)
+    return seen
+
+
+def test_the_login_is_not_sent_to_an_address_that_has_not_asked_for_one(monkeypatch):
+    seen = _record(monkeypatch, {"/status": "{}"})
+    MOD.set_credentials("admin", "s3cret")
+    assert MOD._http_get("http://192.168.1.50/status") == "{}"
+    assert seen == [("http://192.168.1.50/status", None)]
+
+
+def test_a_shelly_saying_auth_true_gets_the_login_from_then_on(monkeypatch):
+    seen = _record(monkeypatch, {"/shelly": json.dumps(SHELLY_REPLY_GEN1), "/status": "{}"})
+    MOD.set_credentials("admin", "s3cret")
+    MOD._http_get("http://192.168.1.50/shelly")
+    MOD._http_get("http://192.168.1.50/status")
+    assert [a for _u, a in seen] == [None, MOD.basic_auth_header("admin", "s3cret")]
+
+
+def test_a_shelly_saying_auth_false_never_gets_the_login_even_after_a_401(monkeypatch):
+    seen = _record(monkeypatch, {"/shelly": json.dumps(dict(SHELLY_REPLY_GEN1, auth=False)), "/status": 401})
+    MOD.set_credentials("admin", "s3cret")
+    MOD._http_get("http://192.168.1.50/shelly")
+    assert MOD._http_get("http://192.168.1.50/status") is None
+    assert all(a is None for _u, a in seen), "no retry with the login to an address that said it has none"
+
+
+def test_a_401_is_retried_once_with_the_login_and_remembered(monkeypatch):
+    seen = _record(monkeypatch, lambda path, auth: "{}" if auth else 401)
+    MOD.set_credentials("admin", "s3cret")
+    assert MOD._http_get("http://192.168.1.50/status") == "{}"
+    assert [a is not None for _u, a in seen] == [False, True]
+    MOD._http_get("http://192.168.1.50/status")
+    assert seen[-1][1] is not None, "remembered per address: sent first time now"
+    assert not MOD.auth_refused("192.168.1.50")
+
+
+def test_a_401_with_no_login_set_is_just_refused(monkeypatch):
+    seen = _record(monkeypatch, {"/status": 401})
+    assert MOD._http_get("http://192.168.1.50/status") is None
+    assert len(seen) == 1 and MOD.auth_refused("192.168.1.50")
+
+
+def test_a_wrong_login_is_tried_once_not_in_a_loop(monkeypatch):
+    seen = _record(monkeypatch, {"/status": 401})
+    MOD.set_credentials("admin", "wrong")
+    assert MOD._http_get("http://192.168.1.50/status") is None
+    assert len(seen) == 2 and MOD.auth_refused("192.168.1.50")
+
+
+def test_discovery_never_sends_the_login_to_a_shelly_whose_shelly_page_says_auth_false(monkeypatch, logged):
+    """Kills the mutation that drops the auth-false check in _make_discovered_devices."""
+    seen = _record(monkeypatch, {"/status": json.dumps(SHELLY25_STATUS)})
+    monkeypatch.setattr(MOD, "_http_get_retry", MOD._http_get)
+    MOD.set_credentials("admin", "s3cret")
+    MOD.AUTH_HOSTS["192.168.1.30"] = True       # stale: it used to want a login
+    p, created = _discovery(monkeypatch, [], [_found("192.168.1.30", "SHSW-25", "AABBCC0000B2", auth=False)])
+    monkeypatch.setattr(MOD, "_http_get_retry", MOD._http_get)
+    p._discover(["192.168.1"], add=True)
+    assert len(created) == 2
+    assert seen and all(a is None for _u, a in seen)
+
+
+def test_discovery_sends_the_login_to_a_shelly_that_says_auth_true(monkeypatch, logged):
+    seen = _record(monkeypatch, {"/status": json.dumps(SHELLY25_STATUS)})
+    MOD.set_credentials("admin", "s3cret")
+    p, created = _discovery(monkeypatch, [], [_found("192.168.1.30", "SHSW-25", "AABBCC0000B2", auth=True)])
+    monkeypatch.setattr(MOD, "_http_get_retry", MOD._http_get)
+    p._discover(["192.168.1"], add=True)
+    assert seen and all(a == MOD.basic_auth_header("admin", "s3cret") for _u, a in seen)
+
+
+def test_the_gen1_login_has_its_own_secrets_keys_not_shelly_directs():
+    src = open(os.path.join(SERVER, "plugin.py"), encoding="utf-8").read()
+    assert "import SHELLY_GEN1_USERNAME" in src and "import SHELLY_GEN1_PASSWORD" in src
+    assert "import SHELLY_USERNAME" not in src and "import SHELLY_PASSWORD" not in src
+
+
+def test_turning_press_reports_off_leaves_the_devices_other_urls_alone(monkeypatch, logged):
+    mine_short = "http://192.168.1.9:8179/shellyG1?devId=1&ev=short"
+    mine_on = "http://192.168.1.9:8179/shellyG1?devId=1&ev=on"      # a switch URL: not a button one
+    other = "http://192.168.1.9:8179/shellyG1?devId=2&ev=short"     # another device's button
+    foreign = "http://192.168.1.50/other"
+    actions = _slots("out_on_url", "out_off_url", "shortpush_url")
+    actions["actions"]["shortpush_url"][0].update(enabled=True, urls=[foreign, other, mine_on, mine_short])
+    dev = RelayDev(1, "Landing", props={"mac_address": "AABBCC0000B2", "report_presses": False})
+    p = _p()
+    actions["actions"]["out_on_url"][0].update(enabled=True, urls=[p._push_url(dev, "on")])
+    actions["actions"]["out_off_url"][0].update(enabled=True, urls=[p._push_url(dev, "off")])
+    _push_shelly(monkeypatch, actions)
+    p._ensure_push(dev)
+    assert actions["actions"]["shortpush_url"][0]["urls"] == [foreign, other, mine_on]

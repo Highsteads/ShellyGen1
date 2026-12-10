@@ -24,7 +24,7 @@ If you run several of my plugins, you can keep the Indigo server's address in on
 
 When the file has the address, it is used, whatever the Configure box says.
 
-The file can hold the Shelly login too, as `SHELLY_USERNAME` and `SHELLY_PASSWORD`, the same two lines my Shelly Direct plugin reads. When the file has a password, it is used and the Configure boxes are ignored. `SHELLY_DISCOVERY_SUBNETS` (for example `"192.168.1, 10.0.1"`) sets the subnets **Discover Gen 1 Shellys** starts with.
+The file can hold the Shelly login too, as `SHELLY_GEN1_USERNAME` and `SHELLY_GEN1_PASSWORD`, separate from the two lines my Shelly Direct plugin reads, so a Gen 2 login is never sent to a Gen 1 Shelly. The plugin sends it only to a Shelly that says it has a login. When the file has a password, it is used and the Configure boxes are ignored. `SHELLY_DISCOVERY_SUBNETS` (for example `"192.168.1, 10.0.1"`) sets the subnets **Discover Gen 1 Shellys** starts with.
 
 ## Each device's settings
 

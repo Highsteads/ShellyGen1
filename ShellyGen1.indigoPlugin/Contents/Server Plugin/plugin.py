@@ -9,7 +9,9 @@
 # Version:     1.9.0
 #
 # v1.9.0 (10-12-2026): WAVE 2 OF THE COMPETITOR REVIEW. A password for protected
-#   Shellys (HTTP Basic, from IndigoSecrets or Configure, never sent to /shelly);
+#   Shellys (HTTP Basic, from IndigoSecrets (SHELLY_GEN1_USERNAME and SHELLY_GEN1_PASSWORD) or
+#   Configure, sent only to an address whose /shelly says auth true or that has
+#   answered 401, and never to /shelly);
 #   a Discover Gen 1 Shellys menu that scans the subnet and can make the devices;
 #   button presses from a relay's input (short, long, double, triple and the two
 #   mixed ones) as the Button Pressed trigger, per device, by the Shelly's own
@@ -187,14 +189,15 @@ try:
     from IndigoSecrets import INDIGO_SERVER_IP as _SECRETS_INDIGO_IP
 except ImportError:
     _SECRETS_INDIGO_IP = ""
-# v1.9.0: a Gen 1 Shelly's login (the same keys ShellyDirect reads), per key so one
-# missing key never blanks the others.
+# v1.9.0: a Gen 1 Shelly's login, per key so one missing key never blanks the
+# others. Its own keys, not ShellyDirect's SHELLY_USERNAME and SHELLY_PASSWORD:
+# a Gen 2 login must never be sent in plain Basic to a Gen 1 address.
 try:
-    from IndigoSecrets import SHELLY_USERNAME as _SECRETS_SHELLY_USER
+    from IndigoSecrets import SHELLY_GEN1_USERNAME as _SECRETS_SHELLY_USER
 except ImportError:
     _SECRETS_SHELLY_USER = ""
 try:
-    from IndigoSecrets import SHELLY_PASSWORD as _SECRETS_SHELLY_PASSWORD
+    from IndigoSecrets import SHELLY_GEN1_PASSWORD as _SECRETS_SHELLY_PASSWORD
 except ImportError:
     _SECRETS_SHELLY_PASSWORD = ""
 try:
@@ -352,9 +355,11 @@ def merge_sql_logger_ignore(existing, extra=SQL_LOGGER_CHURN_STATES):
 # ── v1.9.0: a password for protected Shellys ────────────────────────────────
 # A Gen 1 Shelly with a login set wants HTTP Basic authentication on every
 # request except /shelly, which is always open (Shelly's Gen 1 docs). One login
-# serves every Shelly this plugin talks to.
+# serves every Shelly that needs one, and it goes only to an address that has
+# said it needs one: /shelly said auth true, or a request got a 401.
 _AUTH        = {"header": None}
 AUTH_REFUSED = set()      # addresses that answered 401 to their last request
+AUTH_HOSTS   = {}         # address -> True (wants a login) or False (/shelly said none)
 
 
 def basic_auth_header(user, password):
@@ -383,32 +388,58 @@ def auth_refused(host):
     return host in AUTH_REFUSED
 
 
+def _note_auth_flag(host, body):
+    """Remember what a /shelly reply says about a login for this address."""
+    try:
+        flag = json.loads(body).get("auth")
+    except (ValueError, AttributeError, TypeError):
+        return
+    if isinstance(flag, bool):
+        AUTH_HOSTS[host] = flag
+
+
 def _http_get(url, timeout=HTTP_TIMEOUT):
     """GET url, return response body string. Returns None on any failure.
 
-    v1.9.0: carries the Shelly login when one is set, but never to /shelly (it
-    needs none, and a scan of the subnet must not hand a password to every
-    host that answers). A 401 is remembered against the address so the caller
-    can say why the Shelly is not answering."""
+    v1.9.0: carries the Shelly login only to an address that needs one (its
+    /shelly reply said auth true, or it answered 401), and never to /shelly
+    itself. A 401 from an address that has not been sent the login is retried
+    once with it, unless /shelly said that address has no login. A 401 that
+    follows the login is remembered so the caller can say why the Shelly is
+    not answering."""
     parts = urllib.parse.urlparse(url)
-    request = urllib.request.Request(url)
-    header = _AUTH["header"]
-    if header and parts.path != "/shelly":
-        request.add_header("Authorization", header)
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as resp:
-            body = resp.read().decode("utf-8")
-    except urllib.error.HTTPError as exc:
-        if exc.code == 401 and parts.hostname:
-            AUTH_REFUSED.add(parts.hostname)
-        return None
-    except (OSError, UnicodeDecodeError):
-        # OSError covers urllib.error.URLError, socket timeouts and connection
-        # failures; UnicodeDecodeError covers a bad body. Real programming errors propagate.
-        return None
-    if parts.hostname:
-        AUTH_REFUSED.discard(parts.hostname)
-    return body
+    host = parts.hostname
+    is_info = parts.path == "/shelly"
+    for attempt in (0, 1):
+        request = urllib.request.Request(url)
+        header = _AUTH["header"]
+        sent = bool(header and not is_info and host and AUTH_HOSTS.get(host) is True)
+        if sent:
+            request.add_header("Authorization", header)
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as resp:
+                body = resp.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            if exc.code == 401 and host and not is_info:
+                if sent:
+                    AUTH_REFUSED.add(host)
+                elif header and attempt == 0 and AUTH_HOSTS.get(host) is not False:
+                    AUTH_HOSTS[host] = True
+                    continue
+                else:
+                    AUTH_REFUSED.add(host)
+            return None
+        except (OSError, UnicodeDecodeError):
+            # OSError covers urllib.error.URLError, socket timeouts and connection
+            # failures; UnicodeDecodeError covers a bad body. Real programming errors propagate.
+            return None
+        if host:
+            if is_info:
+                _note_auth_flag(host, body)
+            else:
+                AUTH_REFUSED.discard(host)
+        return body
+    return None
 
 
 def _http_get_retry(url, timeout=HTTP_TIMEOUT):
@@ -566,6 +597,18 @@ def push_url_dev_id(url):
         return int(query.get("devId", [""])[0])
     except (ValueError, TypeError):
         return None
+
+
+def is_press_url_of(url, dev_id):
+    """True for one of this device's own button-press URLs (its devId and an
+    ev that names a press kind), and for nothing else."""
+    if push_url_dev_id(url) != dev_id:
+        return False
+    try:
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(str(url)).query)
+    except ValueError:
+        return False
+    return query.get("ev", [""])[0] in PRESS_KINDS
 
 
 def model_name(type_code):
@@ -928,12 +971,12 @@ class Plugin(indigo.PluginBase):
         if _AUTH["header"]:
             log(f"{dev.name}: the Shelly at {ip} did not accept the username and password "
                 f"this plugin sent. Check them in Plugins -> Shelly Gen 1 -> Configure (or "
-                f"SHELLY_USERNAME and SHELLY_PASSWORD in IndigoSecrets.py) against the login "
+                f"SHELLY_GEN1_USERNAME and SHELLY_GEN1_PASSWORD in IndigoSecrets.py) against the login "
                 f"set on the Shelly. One login is used for every Shelly.", level="WARNING")
         else:
             log(f"{dev.name}: the Shelly at {ip} asks for a username and password. Enter "
-                f"them in Plugins -> Shelly Gen 1 -> Configure, or set SHELLY_USERNAME and "
-                f"SHELLY_PASSWORD in IndigoSecrets.py.", level="WARNING")
+                f"them in Plugins -> Shelly Gen 1 -> Configure, or set SHELLY_GEN1_USERNAME and "
+                f"SHELLY_GEN1_PASSWORD in IndigoSecrets.py.", level="WARNING")
 
     # ── Identity by MAC (v1.6.0) ──────────────────────────────────────
 
@@ -1905,6 +1948,7 @@ class Plugin(indigo.PluginBase):
         ip, type_code, mac = info["ip"], info["type"], info["mac"]
         model = model_name(type_code)
         status = None
+        AUTH_HOSTS[ip] = bool(info["auth"])    # /shelly said so: no login to an open Shelly
         if not info["auth"] or _AUTH["header"]:
             try:
                 status = json.loads(_http_get_retry(f"http://{ip}/status") or "")
@@ -2277,10 +2321,11 @@ class Plugin(indigo.PluginBase):
                     changed = True
                 continue
             urls = slot.get("urls", []) or []
-            if any(push_url_dev_id(u) == dev.id for u in urls):
-                keep = [u for u in urls if push_url_dev_id(u) != dev.id]
+            # Only this device's own button URLs: its devId and a press kind.
+            if any(is_press_url_of(u, dev.id) for u in urls):
+                keep = [u for u in urls if not is_press_url_of(u, dev.id)]
                 self._clear_slot(dev, ip, name, ch, keep, bool(keep) and slot.get("enabled"),
-                                 lambda u: push_url_dev_id(u) == dev.id)
+                                 lambda u: is_press_url_of(u, dev.id))
         if changed:
             log(f"{dev.name}: now reports button presses to Indigo")
 
