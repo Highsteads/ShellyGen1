@@ -6,8 +6,10 @@
 #              energy where the relay has its own meter), Shelly UNI ADC voltage
 # Author:      CliveS & Claude Fable 5.1; Claude Opus 5.5 (1.5.2 - 1.8.0, 1.10.0); Claude Sonnet 5.5 (1.9.0)
 # Date:        17-12-2026
-# Version:     1.10.1
+# Version:     1.10.2
 #
+# v1.10.2 (17-12-2026): Discover makes no relay devices for a Shelly known only
+#                        through a device of another kind (a UNI read for its voltage)
 # v1.10.1 (17-12-2026): Temperature and the probe states show only once the Shelly
 #                        has given a reading for them (a Shelly 1 showed Temperature 0)
 # v1.10.0 (17-12-2026): deep review fixes (commands never resent after a lost reply)
@@ -460,6 +462,16 @@ SQL_LOGGER_CHURN_STATES = ("lastUpdate", "uptime", "uptime.ui", "wifiRssi", "wif
 # Audit of 1.10.0: SQL Logger compares every key of dev.states, and the shown
 # text of a state (its uiValue) is a key of its own, "uptime.ui", so those go
 # in too or every reading would still add a row.
+
+# 1.10.2: the device types Discover makes. A Shelly known only through a device
+# of another type (a UNI read for its voltage) gets nothing more from Discover.
+DISCOVER_MAKES = ("shellyRelay", "shellyEnergyMeter")
+
+
+def used_for_its_relays(devs):
+    """1.10.2: True when one of the devices on a known Shelly is one Discover
+    makes, so filling in its missing relays or meter channels is wanted."""
+    return any(getattr(d, "deviceTypeId", "") in DISCOVER_MAKES for d in devs)
 
 # 1.10.0: how many add-on or UNI temperature probes each kind of device shows.
 PROBES_RELAY = 3          # the Shelly 1 / 1PM add-on takes up to three DS18B20s
@@ -2803,13 +2815,19 @@ class Plugin(indigo.PluginBase):
         to_make = []
         for info in found:
             model = model_name(info["type"])
-            known = [d.name for d in self._devices_of(info)]
+            devs = self._devices_of(info)
+            known = [d.name for d in devs]
             if known:
                 log(f"{info['ip']} is a {model} and already has a device ({join_words(known)}).")
                 # Deep review 17-12-2026: one device is not all of them. Its
                 # other relays or meter channels are made too, if missing.
-                if info["type"] in MODEL_RELAYS:
+                # 1.10.2: but not on a Shelly used here for something else,
+                # such as a UNI read only for its voltage.
+                if info["type"] in MODEL_RELAYS and used_for_its_relays(devs):
                     to_make.append(info)
+                elif info["type"] in MODEL_RELAYS:
+                    log(f"{info['ip']}: its device here is not a relay, so Discover makes no "
+                        f"relay devices for it. Add one by hand if you want to switch its relays.")
             elif info["type"] in MODEL_RELAYS:
                 extra = " It is password protected." if info["auth"] else ""
                 log(f"{info['ip']} is a {model} and has no device yet.{extra}")
@@ -2893,7 +2911,11 @@ class Plugin(indigo.PluginBase):
                 meters = len(status["emeters"])
         relays = min(relays, MAX_CHANNEL + 1)
         # Deep review 17-12-2026: only the slots with no device yet.
-        have = {self._slot(d) for d in self._devices_of(info)}
+        devs = self._devices_of(info)
+        # 1.10.2: looked at again just before making, as above.
+        if devs and not used_for_its_relays(devs):
+            return []
+        have = {self._slot(d) for d in devs}
         names = []
         for ch in range(relays):
             if ("shellyRelay", ch) not in have:

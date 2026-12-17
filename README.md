@@ -2,7 +2,7 @@
 
 **Switch and watch the older Shelly devices from Indigo, straight over your home network.**
 
-**Version:** 1.10.1 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later
+**Version:** 1.10.2 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later
 
 **[Read the full guide](https://highsteads.github.io/ShellyGen1/)** — setting up, what everything means, and what to do when something goes wrong.
 
@@ -67,6 +67,8 @@ For the newer Plus, Pro, Gen 3 and Gen 4 Shellys, use my other plugin, [Shelly D
 The [full guide](https://highsteads.github.io/ShellyGen1/) goes through each step, explains every setting, and covers what to do if something does not work.
 
 ## What's new
+
+**v1.10.2** — Discover with Make Devices no longer makes relay devices for a UNI that is only used for its voltage.
 
 **v1.10.1** — Temperature and the probe readings appear only on a Shelly that has a sensor for them, so a Shelly 1 no longer shows a Temperature of 0.
 

@@ -7,6 +7,10 @@ nav_order: 9
 
 The newest version is at the top.
 
+## 1.10.2 — 17 December 2026
+
+- **Discover leaves a UNI used for its voltage alone.** With **Make Devices** ticked, 1.10.0 would make relay devices for a UNI whose only device was its voltage device, such as one watching a car battery. Now a Shelly whose only devices here are of a kind Discover does not make gets nothing more, and the Event Log says so. A Shelly with a relay or meter device still gets its missing ones, and a new UNI with no device still gets its relays.
+
 ## 1.10.1 — 17 December 2026
 
 - **Temperature and the probe readings now appear only on a Shelly that has them.** In 1.10.0 every relay and UNI device showed Temperature and the probe readings, and a Shelly with no sensor showed them as 0, which looked like a real reading. Now each one appears on the device the first time the Shelly gives a reading for it, and the Event Log says so once. A Shelly 1 with no add-on shows none of them. Nothing else changes.
