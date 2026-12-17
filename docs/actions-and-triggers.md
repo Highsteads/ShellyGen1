@@ -39,6 +39,8 @@ This trigger runs when a relay's input reports a press. Choose a relay, or **Any
 
 The device must have **Report Button Presses** ticked, and its input set to a momentary button in the Shelly's own settings. See [Your devices](devices.md).
 
+If a trigger names a relay that has since been deleted, it can never run, and the log says so when the plugin starts. Open the trigger and choose the relay again.
+
 For example, a double press of a button wired to a Shelly 2.5 could switch a whole room off. The relay's **Last Press** state says what the press was, if your action needs to know.
 
 ## Overpower or Overtemperature

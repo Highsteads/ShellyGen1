@@ -14,7 +14,7 @@
 		<Label>Instant Updates from Relays:</Label>
 	</Field>
 	<Field id="hlpPush" type="label" fontSize="mini" alignWithControl="true">
-		<Label>Each relay is set to tell Indigo the moment it switches (its own "actions" settings), so a change at the wall or in the Shelly app shows at once instead of within 30 seconds. Any other addresses you have set in those actions are kept. Reload the plugin after changing this.</Label>
+		<Label>Each relay is set to tell Indigo the moment it switches (its own "actions" settings), so a change at the wall or in the Shelly app shows at once instead of within 30 seconds. Any other addresses you have set in those actions are kept. The change takes effect when you click Save.</Label>
 	</Field>
 	<Field id="indigo_server_ip" type="textfield" defaultValue="">
 		<Label>Indigo Server IP:</Label>
@@ -26,7 +26,7 @@
 		<Label>Listening Port:</Label>
 	</Field>
 	<Field id="hlpPushPort" type="label" fontSize="mini" alignWithControl="true">
-		<Label>Change only if something else already uses 8179 (Shelly Direct uses 8178), then reload the plugin.</Label>
+		<Label>Change only if something else already uses 8179 (Shelly Direct uses 8178). The change takes effect when you click Save.</Label>
 	</Field>
 
 	<Field id="sepLogin" type="separator"/>

@@ -33,7 +33,7 @@
 				<Label>Often Unpowered:</Label>
 			</Field>
 			<Field id="hlpAbsent" type="label" fontSize="mini" alignWithControl="true">
-				<Label>Tick for a device that is away or switched off much of the time — a car, or an appliance plug that is off at the wall between uses. Not answering is then treated as normal and logged quietly. The device still shows as unreachable in the device list and still carries an error state, so anything watching device health can still see it: this quietens the log, it does not hide the device.</Label>
+				<Label>Tick for a device that is away or switched off much of the time, such as a car, or an appliance plug that is off at the wall between uses. Not answering is then treated as normal and logged quietly. The device still shows as unreachable in the device list and still carries an error state, so anything watching device health can still see it: this quietens the log, it does not hide the device.</Label>
 			</Field>
 		</ConfigUI>
 		<States>
@@ -51,6 +51,11 @@
 				<ValueType>String</ValueType>
 				<TriggerLabel>Last Button Press Time</TriggerLabel>
 				<ControlPageLabel>Last Press Time</ControlPageLabel>
+			</State>
+			<State id="pressCount">
+				<ValueType>Integer</ValueType>
+				<TriggerLabel>Button Presses Counted</TriggerLabel>
+				<ControlPageLabel>Presses Counted</ControlPageLabel>
 			</State>
 			<State id="overpower">
 				<ValueType>Boolean</ValueType>
@@ -79,7 +84,7 @@
 				<Label>Often Unpowered:</Label>
 			</Field>
 			<Field id="hlpAbsent" type="label" fontSize="mini" alignWithControl="true">
-				<Label>Tick for a device that is away or switched off much of the time — a car, or an appliance plug that is off at the wall between uses. Not answering is then treated as normal and logged quietly. The device still shows as unreachable in the device list and still carries an error state, so anything watching device health can still see it: this quietens the log, it does not hide the device.</Label>
+				<Label>Tick for a device that is away or switched off much of the time, such as a car, or an appliance plug that is off at the wall between uses. Not answering is then treated as normal and logged quietly. The device still shows as unreachable in the device list and still carries an error state, so anything watching device health can still see it: this quietens the log, it does not hide the device.</Label>
 			</Field>
 		</ConfigUI>
 		<States>
@@ -125,6 +130,9 @@
 			</Field>
 			<Field id="expected_absent" type="checkbox" defaultValue="false">
 				<Label>Often Unpowered:</Label>
+			</Field>
+			<Field id="hlpAbsent" type="label" fontSize="mini" alignWithControl="true">
+				<Label>Tick for a device that is away or switched off much of the time, such as a car, or an appliance plug that is off at the wall between uses. Not answering is then treated as normal and logged quietly. The device still shows as unreachable in the device list and still carries an error state, so anything watching device health can still see it: this quietens the log, it does not hide the device.</Label>
 			</Field>
 		</ConfigUI>
 		<States>

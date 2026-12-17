@@ -55,6 +55,7 @@ def _p(**over):
     p = plugin()
     p.server_ip, p.push_port, p.push_enabled = "192.168.1.9", 8179, True
     p._push_lock = MOD.threading.Lock()
+    p.push_server = types.SimpleNamespace()   # a listener is running
     for k, v in over.items():
         setattr(p, k, v)
     return p
@@ -205,7 +206,7 @@ def test_no_command_goes_to_the_wrong_device(monkeypatch, logged):
     p = _p()
     p._wrong_device[1] = "AABBCC000001"
     sent = []
-    monkeypatch.setattr(MOD, "_http_get_retry", lambda url: sent.append(url))
+    monkeypatch.setattr(MOD, "_http_fetch", lambda url, timeout=None: (sent.append(url), MOD.REFUSED))
     p._relay_cmd(RelayDev(1, "Garage Strip Lights"), "192.168.1.28", "on")
     assert sent == [] and logged.lines[0][0] == "ERROR"
 
@@ -246,7 +247,7 @@ def _relay_poll(monkeypatch, relay, before, **p_over):
     dev = RelayDev(1, "Garage Strip Lights")
     dev.states["onOffState"] = before
     monkeypatch.setattr(MOD.indigo, "devices", _Devs([dev]))
-    p._fetch_status = lambda d: {"relays": [relay]}
+    p._fetch_status = lambda d, **_k: {"relays": [relay]}
     p._update_relay(dev)
     return dev, fired
 
@@ -279,7 +280,7 @@ def test_the_pulse_length_comes_from_the_action(monkeypatch, logged, props, expe
     dev = RelayDev(1, "Garage Strip Lights")
     monkeypatch.setattr(MOD.indigo, "devices", {1: dev})
     sent = []
-    monkeypatch.setattr(MOD, "_http_get_retry", lambda url: sent.append(url) or "{}")
+    monkeypatch.setattr(MOD, "_http_fetch", lambda url, timeout=None: (sent.append(url) or "{}", None))
     monkeypatch.setattr(MOD.threading, "Timer", lambda *a, **k: types.SimpleNamespace(
         start=lambda: None, daemon=False))
     p.pulseRelay(types.SimpleNamespace(deviceId=1, props=props))

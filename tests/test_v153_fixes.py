@@ -47,6 +47,13 @@ def plugin():
     p._auth_warned = set()
     p._protection_seen = set()
     p._emeter_warned = set()
+    # deep review 17-12-2026 state
+    p._listener_lock = MOD.threading.Lock()
+    p._listener_errors = {"at": 0.0, "quiet": 0}
+    p._scan_lock = MOD.threading.Lock()
+    p._notes_said = set()
+    p.push_server = None
+    p.push_port = 8179
     return p
 
 
@@ -161,7 +168,8 @@ def test_three_missed_polls_are(logged):
     assert dev.errorState == "unreachable"
     assert [lvl for lvl, _m in logged.lines] == ["WARNING"]
     p._note_recovery(dev)
-    assert logged.lines[-1] == ("INFO", "Garage Strip Lights: responding again after 3 failed poll(s)")
+    assert logged.lines[-1] == ("INFO", "Garage Strip Lights: answering properly again after 3 "
+                                        "failed checks (about a minute and a half).")
     assert dev.errorState == ""
 
 
@@ -185,7 +193,7 @@ def test_a_pulse_reads_the_relay_back_when_its_timer_ends(monkeypatch, logged):
     p = plugin()
     dev = Dev()
     monkeypatch.setattr(MOD.indigo, "devices", {dev.id: dev})
-    monkeypatch.setattr(MOD, "_http_get_retry", lambda url: '{"ison": true}')
+    monkeypatch.setattr(MOD, "_http_fetch", lambda url, timeout=None: ('{"ison": true}', None))
     timers = []
 
     class _Timer:
@@ -212,7 +220,7 @@ def test_on_off_narration_stays_in_the_plugins_own_log(monkeypatch, logged):
     p = plugin()
     p.logger = MagicMock()
     p.log_activity = False
-    monkeypatch.setattr(MOD, "_http_get_retry", lambda url: '{"ison": false}')
+    monkeypatch.setattr(MOD, "_http_fetch", lambda url, timeout=None: ('{"ison": false}', None))
     dev = Dev()
     p._relay_cmd(dev, "192.168.1.28", "off")
     assert logged.lines == []
@@ -224,10 +232,10 @@ def test_on_off_narration_stays_in_the_plugins_own_log(monkeypatch, logged):
 
 def test_last_update_carries_the_date(monkeypatch):
     p = plugin()
-    dev = types.SimpleNamespace(id=1, name="Qashqai", batches=[], states={},
+    dev = types.SimpleNamespace(id=1, name="Qashqai", batches=[], states={}, errorState="",
                                 updateStatesOnServer=lambda kv, **_k: dev.batches.append(kv),
                                 updateStateImageOnServer=lambda *a: None)
-    p._fetch_status = lambda d: {"adcs": [{"voltage": 12.6}]}
+    p._fetch_status = lambda d, **_k: {"adcs": [{"voltage": 12.6}]}
     p._update_adc(dev)
     stamp = next(k["value"] for k in dev.batches[0] if k["key"] == "lastUpdate")
     assert len(stamp) == 19 and stamp[2] == "-" and stamp[5] == "-"

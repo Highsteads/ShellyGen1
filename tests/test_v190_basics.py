@@ -89,10 +89,12 @@ def clean_credentials():
     MOD.set_credentials("", "")
     MOD.AUTH_REFUSED.clear()
     MOD.AUTH_HOSTS.clear()
+    MOD.LOGIN_REJECTED.clear()
     yield
     MOD.set_credentials("", "")
     MOD.AUTH_REFUSED.clear()
     MOD.AUTH_HOSTS.clear()
+    MOD.LOGIN_REJECTED.clear()
 
 
 def _xml(name):
@@ -142,7 +144,7 @@ def test_requests_carry_the_password_except_the_open_shelly_endpoint(monkeypatch
     def fake_urlopen(req, timeout=None):
         seen.append((req.full_url, req.get_header("Authorization")))
         return _Reply()
-    monkeypatch.setattr(MOD.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(MOD, "_urlopen", fake_urlopen)
     MOD.set_credentials("admin", "s3cret")
     MOD.AUTH_HOSTS["192.168.1.28"] = True
     MOD._http_get("http://192.168.1.28/status")
@@ -153,7 +155,7 @@ def test_requests_carry_the_password_except_the_open_shelly_endpoint(monkeypatch
 
 def test_nothing_is_sent_when_no_password_is_set(monkeypatch):
     seen = []
-    monkeypatch.setattr(MOD.urllib.request, "urlopen",
+    monkeypatch.setattr(MOD, "_urlopen",
                         lambda req, timeout=None: seen.append(req.get_header("Authorization")) or _Reply())
     MOD._http_get("http://192.168.1.28/status")
     assert seen == [None]
@@ -162,10 +164,10 @@ def test_nothing_is_sent_when_no_password_is_set(monkeypatch):
 def test_a_refused_sign_in_is_remembered_until_the_next_good_answer(monkeypatch):
     def refuse(req, timeout=None):
         raise MOD.urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, None)
-    monkeypatch.setattr(MOD.urllib.request, "urlopen", refuse)
+    monkeypatch.setattr(MOD, "_urlopen", refuse)
     assert MOD._http_get("http://192.168.1.28/status") is None
     assert MOD.auth_refused("192.168.1.28")
-    monkeypatch.setattr(MOD.urllib.request, "urlopen", lambda req, timeout=None: _Reply())
+    monkeypatch.setattr(MOD, "_urlopen", lambda req, timeout=None: _Reply())
     assert MOD._http_get("http://192.168.1.28/status") == "{}"
     assert not MOD.auth_refused("192.168.1.28")
 
@@ -177,6 +179,8 @@ def test_a_refused_sign_in_is_remembered_until_the_next_good_answer(monkeypatch)
 def test_a_protected_shelly_says_why_it_will_not_answer(monkeypatch, logged, user, password, words):
     MOD.set_credentials(user, password)
     MOD.AUTH_REFUSED.add("192.168.1.28")
+    if password:
+        MOD.LOGIN_REJECTED.add("192.168.1.28")      # the login was really sent
     monkeypatch.setattr(MOD, "_http_get_retry", lambda url, timeout=None: None)
     p = _p()
     p._auth_warned = set()
@@ -194,7 +198,10 @@ def test_the_configure_dialog_and_secrets_template_carry_the_password():
     assert {"shelly_username", "shelly_password"} <= ids
     secure = [f for f in _xml("PluginConfig.xml").iter("Field") if f.get("id") == "shelly_password"]
     assert secure[0].get("secure") == "true"
-    with open(os.path.join(SERVER, "IndigoSecrets_example.py"), encoding="utf-8") as fh:
+    # Deep review 17-12-2026: the template sits at the repo root, not in the bundle.
+    assert not os.path.exists(os.path.join(SERVER, "IndigoSecrets_example.py"))
+    root = os.path.dirname(os.path.dirname(os.path.dirname(SERVER)))
+    with open(os.path.join(root, "IndigoSecrets_example.py"), encoding="utf-8") as fh:
         text = fh.read()
     assert "SHELLY_GEN1_USERNAME" in text and "SHELLY_GEN1_PASSWORD" in text
 
@@ -321,7 +328,8 @@ def test_the_menu_checks_the_subnets_before_it_scans(monkeypatch):
     assert ok is False and "banana" in errs["subnets"]
     ok, _v, errs = p.menuDiscover({"subnets": ""}, "menuDiscover")
     assert ok is False and "at least one" in errs["subnets"]
-    ok, _v, errs = p.menuDiscover({"subnets": "1.1.1, 2.2.2, 3.3.3, 4.4.4, 5.5.5"}, "menuDiscover")
+    ok, _v, errs = p.menuDiscover({"subnets": "10.0.1, 10.0.2, 10.0.3, 10.0.4, 10.0.5"},
+                                  "menuDiscover")
     assert ok is False and "four" in errs["subnets"]
     assert started == []
     assert p.menuDiscover({"subnets": "192.168.1, 10.0.1", "addDevices": True}, "menuDiscover") is True
@@ -336,11 +344,13 @@ def test_the_dialog_opens_with_the_subnet_of_the_house(monkeypatch):
     monkeypatch.setattr(MOD.indigo, "devices", _Devs([RelayDev(1, "Garage", ip="192.168.7.28")]))
     p = _p()
     values, _e = p.getMenuActionConfigUiValues("menuDiscover")
-    assert values["subnets"] == "192.168.1", "the Indigo server's own subnet comes first"
+    # Deep review 17-12-2026: the devices' own subnets are offered as well, not
+    # only when the server's is unknown.
+    assert values["subnets"] == "192.168.1, 192.168.7", "the Indigo server's own subnet comes first"
     p.server_ip = ""
     assert p.getMenuActionConfigUiValues("menuDiscover")[0]["subnets"] == "192.168.7"
     monkeypatch.setattr(MOD, "_SECRETS_SUBNETS", "10.1.2, 10.1.3")
-    assert p.getMenuActionConfigUiValues("menuDiscover")[0]["subnets"] == "10.1.2, 10.1.3"
+    assert p.getMenuActionConfigUiValues("menuDiscover")[0]["subnets"] == "10.1.2, 10.1.3, 192.168.7"
 
 
 def test_the_menu_asks_for_the_subnet_and_the_add_choice():
@@ -451,7 +461,10 @@ def test_a_plug_with_no_press_actions_is_left_alone(monkeypatch, logged):
     actions = _slots("out_on_url", "out_off_url")
     sent = _push_shelly(monkeypatch, actions)
     _p()._ensure_push(RelayDev(1, "Kettle", props={"mac_address": "AABBCC0000B2", "report_presses": True}))
-    assert len(sent) == 2 and not any("presses" in m for _l, m in logged.lines)
+    assert len(sent) == 2
+    # Deep review 17-12-2026: why no presses will come is said, once, at INFO.
+    said = [(lvl, m) for lvl, m in logged.lines if "no button-press actions" in m]
+    assert len(said) == 1 and said[0][0] == "INFO"
 
 
 def test_turning_press_reports_off_takes_our_url_out(monkeypatch, logged):
@@ -474,7 +487,8 @@ def test_switching_push_off_clears_press_urls_too(monkeypatch, logged):
     actions = _slots("out_on_url", "out_off_url", "longpush_url")
     actions["actions"]["longpush_url"][0].update(enabled=True, urls=[ours])
     sent = _push_shelly(monkeypatch, actions)
-    _p(push_enabled=False)._ensure_push(RelayDev(1, "Landing", props={"report_presses": True}))
+    _p(push_enabled=False)._ensure_push(RelayDev(1, "Landing", props={
+        "report_presses": True, "mac_address": "AABBCC0000B2"}))
     assert actions["actions"]["longpush_url"][0]["urls"] == [] and sent
 
 
@@ -493,7 +507,7 @@ def test_the_relay_dialog_offers_press_reports_and_the_states_exist():
 
 def _poll(monkeypatch, p, dev, status):
     monkeypatch.setattr(MOD.indigo, "devices", _Devs([dev]))
-    p._fetch_status = lambda d: copy.deepcopy(status)
+    p._fetch_status = lambda d, **_k: copy.deepcopy(status)
     p._update_relay(dev)
 
 
@@ -608,7 +622,7 @@ def test_no_reading_when_the_channel_is_missing_or_not_valid(status, ch):
 
 def _em_poll(monkeypatch, p, dev, status):
     monkeypatch.setattr(MOD.indigo, "devices", _Devs([dev]))
-    p._fetch_status = lambda d: copy.deepcopy(status)
+    p._fetch_status = lambda d, **_k: copy.deepcopy(status)
     p._update_emeter(dev)
 
 
@@ -638,8 +652,10 @@ def test_the_em_counter_restarting_does_not_lose_the_total(monkeypatch):
                                             "energy_base_kwh": "0.000000"})
     dev.states.update(curEnergyLevel=0.0, accumEnergyTotal=9.0)
     _em_poll(monkeypatch, _p(), dev, EM_STATUS)       # the device says 2.5 kWh, below 9.0
-    assert dev.states["accumEnergyTotal"] == pytest.approx(11.5)
-    assert float(dev.pluginProps["energy_base_kwh"]) == pytest.approx(9.0)
+    # Deep review 17-12-2026: an EM's counter is its whole life, so a fall is
+    # not added again (that doubled the total); the total carries on from 9.0.
+    assert dev.states["accumEnergyTotal"] == pytest.approx(9.0)
+    assert float(dev.pluginProps["energy_base_kwh"]) == pytest.approx(6.5)
 
 
 def test_an_em_device_without_its_props_gets_them_and_is_filled_next_poll(monkeypatch, logged):
@@ -729,7 +745,7 @@ def _record(monkeypatch, replies):
         if isinstance(reply, int):
             raise MOD.urllib.error.HTTPError(req.full_url, reply, "x", {}, None)
         return _Reply(reply)
-    monkeypatch.setattr(MOD.urllib.request, "urlopen", fake)
+    monkeypatch.setattr(MOD, "_urlopen", fake)
     return seen
 
 
@@ -803,8 +819,8 @@ def test_discovery_sends_the_login_to_a_shelly_that_says_auth_true(monkeypatch, 
 
 def test_the_gen1_login_has_its_own_secrets_keys_not_shelly_directs():
     src = open(os.path.join(SERVER, "plugin.py"), encoding="utf-8").read()
-    assert "import SHELLY_GEN1_USERNAME" in src and "import SHELLY_GEN1_PASSWORD" in src
-    assert "import SHELLY_USERNAME" not in src and "import SHELLY_PASSWORD" not in src
+    assert '_secret("SHELLY_GEN1_USERNAME")' in src and '_secret("SHELLY_GEN1_PASSWORD")' in src
+    assert '"SHELLY_USERNAME"' not in src and '"SHELLY_PASSWORD"' not in src
 
 
 def test_turning_press_reports_off_leaves_the_devices_other_urls_alone(monkeypatch, logged):

@@ -22,6 +22,7 @@ What it shows in Indigo:
 | **On / Off** | Whether the relay is on or off right now. It changes the moment the relay switches, however it was switched. |
 | **Last Switched By** | Who or what switched it last: **Indigo**, **the switch wired to the device**, **the Shelly app**, **the device's own timer**, **the device starting up** (after a power cut), or **another app on the network** (anything else that sent it a command). If the Shelly ever reports something the plugin does not know, it is shown in quotes, as the Shelly gave it. |
 | **Last Press** and **Last Press Time** | Only when **Report Button Presses** is ticked. What the relay's input last reported, such as "a long press", and when. |
+| **Presses Counted** | Only when **Report Button Presses** is ticked. Goes up by one with every press, so two of the same press in one second still change a state. It starts from nought, and counts only presses Indigo heard. |
 | **Overpower** and **Overtemperature** | On a Shelly that reports them. **True** when the Shelly says the load drew more than it allows, or that the Shelly itself has overheated. A Shelly keeps the overpower flag set until it is switched again. |
 | **Power** | Only on a relay with its own meter. The watts the relay's load is drawing now, read every 30 seconds and whenever the relay switches. |
 | **Energy** | Only on a relay with its own meter. The energy used, in kWh. The Shelly counts in watt-minutes and starts again from nought whenever it restarts, so the plugin carries on from the last total instead, so a power cut does not wipe it. Indigo's **Reset Energy** starts it again from nought. |
@@ -30,7 +31,7 @@ The first time the plugin sees a meter on a relay, the Event Log says the device
 
 ### Button presses
 
-Tick **Report Button Presses** in the device's settings and the relay's input tells Indigo about each press. The Shelly must have its input set to a **momentary** button in its own settings. A toggle switch sends no presses, and Indigo already hears about that change as the relay switching. The plugin sets the Shelly's own action addresses for the presses its model has: short and long on most, and on the i3 also double, triple and the two mixed ones. A Shelly Plug has none. Untick it and the plugin takes its addresses out again, leaving anyone else's alone.
+Tick **Report Button Presses** in the device's settings and save, and the relay's input tells Indigo about each press from then on. The Shelly must have its input set to a **momentary** button in its own settings. A toggle switch sends no presses, and Indigo already hears about that change as the relay switching. The plugin sets the Shelly's own action addresses for the presses its model has: short and long on most, and on the i3 also double, triple and the two mixed ones. A Shelly Plug has none. Untick it and the plugin takes its addresses out again, leaving anyone else's alone. If presses cannot work, because **Instant Updates from Relays** is off or the Shelly has no press actions, the log says so once. If you delete a relay device, the plugin takes its addresses out of the Shelly too.
 
 Each press sets the **Last Press** states and runs any **Button Pressed** trigger that matches. See [Actions and triggers](actions-and-triggers.md).
 
@@ -63,7 +64,7 @@ What it shows in Indigo:
 | Shown as | What it means |
 |---|---|
 | **Summary** | The watts and volts in words, such as "1234 W at 231 V". This is what the device list shows. |
-| **Power** and **Energy** | In Indigo's own power and energy display. The watts now, and the energy used in kWh. The Shelly counts these in watt-hours and starts again from nought when it restarts, so the plugin carries on from the last total, as it does for a relay. **Reset Energy** starts it again from nought. |
+| **Power** and **Energy** | In Indigo's own power and energy display. The watts now, and the energy used in kWh. The Shelly keeps its own total for the meter's whole life. If that total ever goes backwards, the plugin carries on from its last total rather than counting it twice. **Reset Energy** starts it again from nought. |
 | **Energy Returned** | The energy the channel has sent back, in kWh. This matters if you have solar. |
 | **Voltage** | The volts on the channel. |
 | **Reactive Power** | An EM only, in var. |

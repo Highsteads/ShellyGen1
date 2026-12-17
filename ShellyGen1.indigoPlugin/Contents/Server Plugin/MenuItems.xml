@@ -15,7 +15,7 @@
 				<Label>Subnets to Scan:</Label>
 			</Field>
 			<Field id="hlpSubnets" type="label" fontSize="mini" alignWithControl="true">
-				<Label>The first three numbers of each subnet, separated by commas, for example 192.168.1. Up to four. The scan asks every address on each one and takes a few seconds a subnet. Gen 2 and newer Shellys are for the Shelly Direct plugin and are not listed.</Label>
+				<Label>The first three numbers of each subnet, separated by commas, for example 192.168.1.x (only whole /24 subnets, and only private ones). Up to four. The scan asks every address on each one and takes a few seconds a subnet. Gen 2 and newer Shellys are for the Shelly Direct plugin and are not listed.</Label>
 			</Field>
 			<Field id="addDevices" type="checkbox" defaultValue="false">
 				<Label>Make Devices:</Label>

@@ -132,7 +132,7 @@ def logged(monkeypatch):
 def _poll(monkeypatch, p, dev, status, others=()):
     monkeypatch.setattr(MOD.indigo, "devices", _Devs([dev, *others]))
     p._fire_trigger = lambda *a: None
-    p._fetch_status = lambda d: copy.deepcopy(status)
+    p._fetch_status = lambda d, **_k: copy.deepcopy(status)
     p._update_relay(dev)
 
 
@@ -148,7 +148,7 @@ def test_the_relay_setting_is_read_safely(props, want):
 
 def test_commands_go_to_the_devices_own_relay(monkeypatch, logged):
     sent = []
-    monkeypatch.setattr(MOD, "_http_get_retry", lambda url: sent.append(url) or '{"ison": true}')
+    monkeypatch.setattr(MOD, "_http_fetch", lambda url, timeout=None: (sent.append(url) or '{"ison": true}', None))
     p = _p()
     p._relay_cmd(RelayDev(1, "Old Relay"), "192.168.1.28", "on")
     p._relay_cmd(RelayDev(2, "Second Relay", props={"channel": "1"}), "192.168.1.28", "off")
@@ -157,7 +157,7 @@ def test_commands_go_to_the_devices_own_relay(monkeypatch, logged):
 
 def test_a_pulse_goes_to_the_devices_own_relay(monkeypatch, logged):
     sent = []
-    monkeypatch.setattr(MOD, "_http_get_retry", lambda url: sent.append(url) or '{"ison": true}')
+    monkeypatch.setattr(MOD, "_http_fetch", lambda url, timeout=None: (sent.append(url) or '{"ison": true}', None))
     monkeypatch.setattr(MOD.threading, "Timer", lambda *a, **k: types.SimpleNamespace(
         start=lambda: None, daemon=True))
     dev = RelayDev(5, "Gate", props={"channel": "1"})
@@ -327,12 +327,15 @@ def test_switching_push_off_clears_only_the_relays_own_slot(monkeypatch, logged)
     sent = []
 
     def fake_get(url, timeout=None):
+        if url.endswith("/shelly"):
+            return json.dumps({"mac": "AABBCC000001"})
         if url.endswith("/settings/actions"):
             return json.dumps(actions)
         sent.append(url)
         return json.dumps({"actions": {"out_on_url": [{"index": 1, "urls": []}]}})
     monkeypatch.setattr(MOD, "_http_get", fake_get)
-    _p(push_enabled=False)._ensure_push(RelayDev(2, "UNI Relay 2", props={"channel": "1"}))
+    _p(push_enabled=False)._ensure_push(RelayDev(2, "UNI Relay 2", props={
+        "channel": "1", "mac_address": "AABBCC000001"}))
     assert len(sent) == 1 and "index=1&" in sent[0] and "enabled=false" in sent[0]
     assert "no longer sends push updates" in logged.lines[-1][1]
 
@@ -583,7 +586,7 @@ def test_a_new_relay_setting_starts_its_total_from_the_new_meter(monkeypatch, lo
 def test_the_voltage_input_reads_as_before(monkeypatch):
     from test_sql_logger_churn import FakeDev, plugin
     p = plugin()
-    p._fetch_status = lambda d: copy.deepcopy(UNI_STATUS)
+    p._fetch_status = lambda d, **_k: copy.deepcopy(UNI_STATUS)
     dev = FakeDev()
     p._update_adc(dev)
     assert [[k["key"] for k in b] for b in dev.batches] == [["onOffState", "voltage", "lastUpdate"]]
@@ -699,7 +702,7 @@ def test_an_energy_reset_during_a_poll_is_not_undone(monkeypatch, logged):
         RequestStatus="rs", EnergyUpdate="eu", EnergyReset="er"), raising=False)
     p = _p()
     p._fire_trigger = lambda *a: None
-    p._fetch_status = lambda d: copy.deepcopy(status)
+    p._fetch_status = lambda d, **_k: copy.deepcopy(status)
     read = real_threading.Event()
     original = p._meter_states
 
@@ -817,7 +820,7 @@ def test_a_trigger_and_its_log_line_run_after_the_lock_is_free(monkeypatch, logg
     seen = []
     p._log_activity = lambda m: seen.append(("log", _lock_is_free(p, 1)))
     monkeypatch.setattr(MOD.indigo, "devices", _Devs([dev]))
-    p._fetch_status = lambda d: {"relays": [{"ison": True, "source": "input"}]}
+    p._fetch_status = lambda d, **_k: {"relays": [{"ison": True, "source": "input"}]}
     p._fire_trigger = lambda type_id, dev_id: seen.append(("trigger", _lock_is_free(p, dev_id)))
     p._update_relay(dev)
     assert seen == [("log", True), ("trigger", True)]
@@ -1037,7 +1040,7 @@ def test_one_failed_follow_up_does_not_stop_the_rest(monkeypatch, logged):
         raise RuntimeError("log full")
     p._log_activity = broken_log
     monkeypatch.setattr(MOD.indigo, "devices", _Devs([dev]))
-    p._fetch_status = lambda d: {"relays": [{"ison": True, "source": "input"}]}
+    p._fetch_status = lambda d, **_k: {"relays": [{"ison": True, "source": "input"}]}
     p._fire_trigger = lambda type_id, dev_id: fired.append(type_id)
     p._update_relay(dev)
     assert fired == ["switchedOutsideIndigo"]

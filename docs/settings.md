@@ -20,11 +20,11 @@ Open these with **Plugins → Shelly Gen 1 → Configure**. They apply to every 
 
 ### Keeping the server address in one file
 
-If you run several of my plugins, you can keep the Indigo server's address in one shared file instead of typing it into each plugin. The file is called `IndigoSecrets.py` and lives in `/Library/Application Support/Perceptive Automation/`. A blank copy, `IndigoSecrets_example.py`, comes inside the plugin — copy it to that folder, rename it `IndigoSecrets.py`, and fill in the line `INDIGO_SERVER_IP = "192.168.1.5"` with your own address.
+If you run several of my plugins, you can keep the Indigo server's address in one shared file instead of typing it into each plugin. The file is called `IndigoSecrets.py` and lives in `/Library/Application Support/Perceptive Automation/`. If you do not have the file yet, make it with a text editor and put in the line `INDIGO_SERVER_IP = "192.168.1.5"`, with your own address. A blank example of the Shelly login lines, `IndigoSecrets_example.py`, is on the [GitHub page](https://github.com/Highsteads/ShellyGen1/blob/main/IndigoSecrets_example.py) beside the plugin, not inside it.
 
 When the file has the address, it is used, whatever the Configure box says.
 
-The file can hold the Shelly login too, as `SHELLY_GEN1_USERNAME` and `SHELLY_GEN1_PASSWORD`, separate from the two lines my Shelly Direct plugin reads, so a Gen 2 login is never sent to a Gen 1 Shelly. The plugin sends it only to a Shelly that says it has a login. When the file has a password, it is used and the Configure boxes are ignored. `SHELLY_DISCOVERY_SUBNETS` (for example `"192.168.1, 10.0.1"`) sets the subnets **Discover Gen 1 Shellys** starts with.
+The file can hold the Shelly login too, as `SHELLY_GEN1_USERNAME` and `SHELLY_GEN1_PASSWORD`, separate from the two lines my Shelly Direct plugin reads, so a Gen 2 login is never sent to a Gen 1 Shelly. The plugin sends it only to a Shelly that says it has a login. When the file has a password, it is used and the Configure boxes are ignored. `SHELLY_DISCOVERY_SUBNETS` (for example `"192.168.1, 10.0.1"`) sets the subnets **Discover Gen 1 Shellys** starts with. The Indigo server's own subnet and those of the devices you already have are offered after them.
 
 ## Each device's settings
 

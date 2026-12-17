@@ -39,6 +39,13 @@ def no_threads(monkeypatch):
     return started
 
 
+def _reply(monkeypatch, fn):
+    """Every read the plugin makes answers with fn. A device already reported
+    down is asked once (_http_get) rather than twice (deep review 17-12-2026)."""
+    monkeypatch.setattr(MOD, "_http_get_retry", fn)
+    monkeypatch.setattr(MOD, "_http_get", fn)
+
+
 def _down(p, dev):
     """Three failed polls: the device is called unreachable."""
     for _ in range(MOD.FAIL_WARN_AFTER):
@@ -61,7 +68,7 @@ def test_the_error_survives_a_push_whose_read_back_fails(monkeypatch, logged, no
     the read-back failed, and the count was past the point where it is set."""
     dev = RelayDev(1, "Garage Strip Lights", ip=IP)
     monkeypatch.setattr(MOD.indigo, "devices", _Devs([dev]))
-    monkeypatch.setattr(MOD, "_http_get_retry", lambda url, timeout=None: None)
+    _reply(monkeypatch, lambda url, timeout=None: None)
     p = _p()
     _down(p, dev)
     p._handle_push("/shellyG1?devId=1&ev=off", IP)
@@ -75,7 +82,7 @@ def test_a_command_reply_keeps_the_error(monkeypatch, logged):
     dev.states.update(onOffState=False)
     p = _p()
     _down(p, dev)
-    monkeypatch.setattr(MOD, "_http_get_retry", lambda url, timeout=None: json.dumps({"ison": True}))
+    monkeypatch.setattr(MOD, "_http_fetch", lambda url, timeout=None: (json.dumps({"ison": True}), None))
     p._relay_cmd(dev, IP, "on")
     assert dev.states["onOffState"] is True and dev.states["lastChangedBy"] == "Indigo"
     assert dev.errorState == "unreachable"
@@ -87,7 +94,7 @@ def test_a_good_poll_still_ends_the_fault(monkeypatch, logged):
     p = _p()
     p._fire_trigger = lambda *a: None
     _down(p, dev)
-    monkeypatch.setattr(MOD, "_http_get_retry", lambda url, timeout=None: json.dumps(
+    _reply(monkeypatch, lambda url, timeout=None: json.dumps(
         {"relays": [{"ison": True, "source": "input"}]}))
     p._update_relay(dev)
     assert dev.errorState == "" and dev.states["onOffState"] is True
@@ -101,11 +108,11 @@ def test_a_wrong_device_keeps_its_error_through_a_command_elsewhere(monkeypatch,
     p._relocate = lambda *a: None
     monkeypatch.setattr(MOD.threading, "Thread", lambda target=None, args=(), daemon=None:
                         types.SimpleNamespace(start=lambda: None))
-    monkeypatch.setattr(MOD, "_http_get_retry", lambda url, timeout=None: json.dumps(
+    _reply(monkeypatch, lambda url, timeout=None: json.dumps(
         {"mac": "AABBCC000009", "relays": [{"ison": True}]}))
     p._update_relay(dev)
     assert dev.errorState == "wrong device" and dev.batches == []
-    monkeypatch.setattr(MOD, "_http_get_retry", lambda url, timeout=None: json.dumps(
+    _reply(monkeypatch, lambda url, timeout=None: json.dumps(
         {"mac": "AABBCC000001", "relays": [{"ison": True, "source": "input"}]}))
     p._fire_trigger = lambda *a: None
     p._update_relay(dev)
@@ -121,14 +128,14 @@ def test_a_wrong_device_that_went_quiet_is_called_wrong_again(monkeypatch, logge
                         types.SimpleNamespace(start=lambda: None))
     p = _p()
     wrong = json.dumps({"mac": "AABBCC000009", "relays": [{"ison": True}]})
-    monkeypatch.setattr(MOD, "_http_get_retry", lambda url, timeout=None: wrong)
+    _reply(monkeypatch, lambda url, timeout=None: wrong)
     p._update_relay(dev)
     assert dev.errorState == "wrong device"
-    monkeypatch.setattr(MOD, "_http_get_retry", lambda url, timeout=None: None)
+    _reply(monkeypatch, lambda url, timeout=None: None)
     for _ in range(MOD.FAIL_WARN_AFTER):
         p._update_relay(dev)
     assert dev.errorState == "unreachable"
-    monkeypatch.setattr(MOD, "_http_get_retry", lambda url, timeout=None: wrong)
+    _reply(monkeypatch, lambda url, timeout=None: wrong)
     p._update_relay(dev)
     assert dev.errorState == "wrong device" and dev.batches == []
     assert sum("is answering as" in m for _l, m in logged.lines) == 1

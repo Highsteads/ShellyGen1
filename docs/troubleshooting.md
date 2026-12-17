@@ -17,9 +17,26 @@ The Shelly has not answered three checks in a row.
 
 When it answers again, the red clears by itself and the log says it is back.
 
+## A device shows "bad reply"
+
+Something answered at the device's address three times in a row, but not with anything the plugin could use. The log line says what was wrong.
+
+- If the line says it may not be a Shelly, check the address: another device may have taken it.
+- If it says the reply does not say whether a relay is on or off, or that it reports no relays, the Shelly may be a model without relays (such as an i3), or set to drive a roller blind.
+
+When a proper answer comes back, the red clears by itself.
+
+## The log says a Shelly "did not reply to the command"
+
+The command reached the Shelly, or nearly did, but no answer came back, so the plugin cannot tell whether the relay switched. It does not send the command again, because a repeated toggle or pulse would undo it or do it twice. It reads the relay straight away instead, and a second line says whether the relay is on or off. If the Shelly does not answer that either, Indigo keeps the last state it knew until the next check.
+
 ## The log says a Shelly "asks for a username and password"
 
-The Shelly has a login set and the plugin has none to give. Enter it in **Plugins → Shelly Gen 1 → Configure**, or set `SHELLY_GEN1_USERNAME` and `SHELLY_GEN1_PASSWORD` in `IndigoSecrets.py`, then save. If the line says the Shelly "did not accept" the login, the login is wrong, or this Shelly has a different one from the others. The plugin uses one login for every Shelly that asks for one. The password is never written to the log.
+The Shelly has a login set and the plugin has none to give. Enter it in **Plugins → Shelly Gen 1 → Configure**, or set `SHELLY_GEN1_USERNAME` and `SHELLY_GEN1_PASSWORD` in `IndigoSecrets.py`, then save. If the line says the Shelly "did not accept" the login, the plugin did send it and the login is wrong, or this Shelly has a different one from the others. If it says the Shelly's own information page says it has no login, the plugin has not sent one; it looks again at the next check. The plugin uses one login for every Shelly that asks for one. The password is never written to the log.
+
+## The log says IndigoSecrets.py "could not be read"
+
+The shared `IndigoSecrets.py` file has a mistake in it, such as a missing quote mark. The line gives the kind of mistake and its line number. The plugin carries on with the values in its Configure dialog. Correct the file, then reload the plugin.
 
 ## A device shows "wrong device"
 

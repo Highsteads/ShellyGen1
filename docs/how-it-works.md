@@ -9,9 +9,17 @@ You do not need to know any of this to use the plugin. It is here for anyone who
 
 ## Checking every 30 seconds
 
-Every 30 seconds the plugin asks each Shelly how it is — whether a relay is on or off, or what voltage a UNI is reading — and brings Indigo up to date. If a Shelly does not answer, the plugin tries once more half a second later, because these older Shellys sometimes miss a question when they are busy.
+Every 30 seconds the plugin asks each Shelly how it is — whether a relay is on or off, or what voltage a UNI is reading — and brings Indigo up to date. If a Shelly does not answer, the plugin tries once more half a second later, because these older Shellys sometimes miss a question when they are busy. A Shelly already shown as unreachable is asked once, not twice.
 
-A Shelly that misses one or two checks is not reported. Only after three missed checks in a row, about a minute and a half, is it shown as unreachable, because a Wi-Fi hiccup of a few seconds is common and is not a fault.
+Up to four Shellys are asked at the same time, so one that is switched off does not hold up the others. Each Shelly is still asked only one thing at a time, because these older Shellys drop questions when they are busy.
+
+A Shelly that misses one or two checks is not reported. Only after three missed checks in a row, about a minute and a half, is it shown as unreachable, because a Wi-Fi hiccup of a few seconds is common and is not a fault. A Shelly that answers with something the plugin cannot read, three times in a row, is shown as **bad reply** in the same way.
+
+## Commands are sent once
+
+A command to switch a relay on or off, toggle it or pulse it is sent once and never repeated. If the Shelly's reply is lost on the way back, the Shelly may well have switched already, and sending the command again would toggle the relay back, or pulse a garage door twice. So the plugin says in the log that the reply went missing, and reads the relay to show what really happened.
+
+The plugin talks to each Shelly directly. It never goes through a proxy server set on the Mac, and it does not follow a Shelly that tries to send it to another address, so a Shelly login can only ever go to the Shelly itself.
 
 ## Being told straight away
 

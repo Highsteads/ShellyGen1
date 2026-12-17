@@ -69,7 +69,7 @@ def test_a_search_never_moves_a_device_onto_anothers_address(monkeypatch, logged
 
 def _poll(monkeypatch, p, dev, relay):
     monkeypatch.setattr(MOD.indigo, "devices", _Devs([dev]))
-    p._fetch_status = lambda d: {"relays": [relay]}
+    p._fetch_status = lambda d, **_k: {"relays": [relay]}
     p._update_relay(dev)
 
 
@@ -114,7 +114,7 @@ def test_a_push_during_a_poll_wins(monkeypatch):
     dev.states.update(onOffState=True)
     p._moved[1] = True
 
-    def slow_status(d):
+    def slow_status(d, **_k):
         p._push_at[1] = MOD.time.time() + 1      # the push lands while this read is out
         return {"relays": [{"ison": False, "source": "input"}]}
     monkeypatch.setattr(MOD.indigo, "devices", _Devs([dev]))
@@ -198,12 +198,15 @@ def test_switching_push_off_takes_our_urls_away(monkeypatch, logged):
     writes = []
 
     def fake_get(url, timeout=None):
+        if url.endswith("/shelly"):
+            return json.dumps({"mac": "AABBCC000001"})
         if url.endswith("/settings/actions"):
             return json.dumps(actions)
         writes.append(url)
         return json.dumps({"actions": {"out_on_url": [{"index": 0, "urls": [theirs]}]}})
     monkeypatch.setattr(MOD, "_http_get", fake_get)
-    _p(push_enabled=False)._ensure_push(RelayDev(1, "Garage", ip="192.168.1.28"))
+    _p(push_enabled=False)._ensure_push(RelayDev(1, "Garage", ip="192.168.1.28",
+                                                 props={"mac_address": "AABBCC000001"}))
     assert len(writes) == 1 and "nas.local" in writes[0] and "shellyG1" not in writes[0]
     assert "enabled=true" in writes[0], "their URL stays switched on"
     assert logged.lines[-1][1] == "Garage: no longer sends push updates to Indigo"
@@ -270,7 +273,7 @@ def test_an_indigo_command_records_indigo_and_the_read_back_keeps_it(monkeypatch
     p._fire_trigger = lambda t, d: fired.append(t)
     dev = RelayDev(1, "Garage Strip Lights")
     dev.states.update(onOffState=False, lastChangedBy="another app on the network")
-    monkeypatch.setattr(MOD, "_http_get_retry", lambda url: '{"ison": true}')
+    monkeypatch.setattr(MOD, "_http_fetch", lambda url, timeout=None: ('{"ison": true}', None))
     p._relay_cmd(dev, "192.168.1.28", "on")
     assert dev.states["lastChangedBy"] == "Indigo" and dev.states["onOffState"] is True
     _poll(monkeypatch, p, dev, {"ison": True, "source": "http"})
@@ -281,6 +284,6 @@ def test_a_command_that_changes_nothing_claims_nothing(monkeypatch, logged):
     p = _p()
     dev = RelayDev(1, "Garage Strip Lights")
     dev.states.update(onOffState=True, lastChangedBy="the switch wired to the device")
-    monkeypatch.setattr(MOD, "_http_get_retry", lambda url: '{"ison": true}')
+    monkeypatch.setattr(MOD, "_http_fetch", lambda url, timeout=None: ('{"ison": true}', None))
     p._relay_cmd(dev, "192.168.1.28", "on")
     assert dev.states["lastChangedBy"] == "the switch wired to the device"

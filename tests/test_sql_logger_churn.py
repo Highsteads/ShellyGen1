@@ -30,6 +30,9 @@ _ind.kStateImageSel = MagicMock()
 _ind.server = MagicMock()
 _ind.devices = MagicMock()
 sys.modules["indigo"] = _ind
+# The tests never read the real IndigoSecrets.py on this Mac: an empty stand-in
+# is loaded in its place, so a run here matches CI, which has no such file.
+sys.modules["IndigoSecrets"] = types.ModuleType("IndigoSecrets")
 sys.path.insert(0, SERVER)
 
 import importlib.util  # noqa: E402
@@ -46,6 +49,7 @@ class FakeDev:
         self.deviceTypeId = "shellyUniADC"
         self.sharedProps = dict(shared or {})
         self.shared_writes = 0
+        self.errorState = ""
         self.batches = []
         self.singles = []
 
@@ -70,6 +74,7 @@ def plugin():
     p = MOD.Plugin.__new__(MOD.Plugin)
     p.logger = MagicMock()
     p.debug = False
+    p._fail_state = {}
     return p
 
 
@@ -82,7 +87,7 @@ def test_the_merge_keeps_the_user_and_never_narrows_star():
 
 def test_one_reading_is_one_state_update():
     p = plugin()
-    p._fetch_status = lambda dev: {"adcs": [{"voltage": 12.34}]}
+    p._fetch_status = lambda dev, **_k: {"adcs": [{"voltage": 12.34}]}
     dev = FakeDev()
     p._update_adc(dev)
     assert dev.singles == []

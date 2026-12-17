@@ -153,6 +153,7 @@ import indigo
 import os as _os
 import sys as _sys
 import base64
+import http.client
 import http.server
 import json
 import re
@@ -184,26 +185,37 @@ except ImportError:
         return str(value).strip().lower() in ("true", "1", "yes", "on", "t")
 
 # Secrets first, the plugin's Configure dialog as the fallback (estate rule).
+# Deep review 17-12-2026: the file is read once, and anything that goes wrong
+# while it runs (a typo is a SyntaxError or a NameError, not an ImportError) is
+# caught, remembered and reported from startup(), so a fault in the shared file
+# no longer stops this plugin loading. A missing key still blanks only itself.
+# Only the kind of fault and its line are kept: the message of a NameError can
+# quote the text of the file, which may be a password.
 _sys.path.insert(0, "/Library/Application Support/Perceptive Automation")
+_SECRETS_ERROR = ""
 try:
-    from IndigoSecrets import INDIGO_SERVER_IP as _SECRETS_INDIGO_IP
+    import IndigoSecrets as _secrets_module
 except ImportError:
-    _SECRETS_INDIGO_IP = ""
-# v1.9.0: a Gen 1 Shelly's login, per key so one missing key never blanks the
-# others. Its own keys, not ShellyDirect's SHELLY_USERNAME and SHELLY_PASSWORD:
-# a Gen 2 login must never be sent in plain Basic to a Gen 1 address.
-try:
-    from IndigoSecrets import SHELLY_GEN1_USERNAME as _SECRETS_SHELLY_USER
-except ImportError:
-    _SECRETS_SHELLY_USER = ""
-try:
-    from IndigoSecrets import SHELLY_GEN1_PASSWORD as _SECRETS_SHELLY_PASSWORD
-except ImportError:
-    _SECRETS_SHELLY_PASSWORD = ""
-try:
-    from IndigoSecrets import SHELLY_DISCOVERY_SUBNETS as _SECRETS_SUBNETS
-except ImportError:
-    _SECRETS_SUBNETS = ""
+    _secrets_module = None
+except Exception as _exc:                       # noqa: BLE001 - any fault in the file
+    _secrets_module = None
+    _line = getattr(_exc, "lineno", None)
+    _SECRETS_ERROR = type(_exc).__name__ + (f" on line {_line}" if _line else "")
+
+
+def _secret(name):
+    """One key from IndigoSecrets.py, or "" when the file or the key is missing."""
+    value = getattr(_secrets_module, name, "") if _secrets_module is not None else ""
+    return value if isinstance(value, str) else ""
+
+
+_SECRETS_INDIGO_IP = _secret("INDIGO_SERVER_IP")
+# v1.9.0: a Gen 1 Shelly's login. Its own keys, not ShellyDirect's SHELLY_USERNAME
+# and SHELLY_PASSWORD: a Gen 2 login must never be sent in plain Basic to a Gen 1
+# address.
+_SECRETS_SHELLY_USER     = _secret("SHELLY_GEN1_USERNAME")
+_SECRETS_SHELLY_PASSWORD = _secret("SHELLY_GEN1_PASSWORD")
+_SECRETS_SUBNETS         = _secret("SHELLY_DISCOVERY_SUBNETS")
 
 PLUGIN_ID   = "com.clives.indigoplugin.shellyg1"
 POLL_SECS   = 30
@@ -213,6 +225,30 @@ FAIL_REMIND_EVERY = 60    # re-log a still-down device every Nth consecutive fai
 FAIL_WARN_AFTER   = 3     # v1.5.3: consecutive failed polls before a device is called down
 PULSE_REPOLL_SECS = 1.0   # v1.5.3: re-read a pulsed relay this long after its timer ends
 PULSE_DEFAULT_SECS = 2    # v1.6.0: the pulse length when an action does not say
+POLL_WORKERS = 4          # deep review 17-12-2026: Shellys read side by side, at most this many
+PUSH_CLIENT_TIMEOUT = 10  # deep review 17-12-2026: seconds the listener waits for a quiet client
+COMMAND_WORDS = {"on": "switch on", "off": "switch off", "toggle": "toggle"}
+
+
+def seconds_in_words(seconds):
+    """'1 second', '2 seconds', '1.5 seconds'."""
+    value = int(seconds) if float(seconds) == int(seconds) else seconds
+    return f"{value} second" + ("" if value == 1 else "s")
+
+
+def time_in_words(seconds):
+    """A length of time as a person says it, roughly: 'about a minute and a
+    half', 'about 30 minutes', 'about 2 hours'."""
+    seconds = max(0, int(seconds))
+    if seconds < 60:
+        return seconds_in_words(seconds)
+    if seconds < 120:
+        return "about a minute and a half" if seconds >= 75 else "about a minute"
+    minutes = round(seconds / 60)
+    if minutes < 90:
+        return f"about {minutes} minutes"
+    hours = round(seconds / 3600)
+    return "about an hour and a half" if hours < 2 else f"about {hours} hours"
 
 # ── v1.6.0: push from the device ────────────────────────────────────────────
 # A Gen 1 Shelly calls a URL when its relay switches (the "actions" in its own
@@ -242,6 +278,23 @@ PRESS_KINDS       = {
     "long_short": "a long press then a short one",
 }
 ALL_PUSH_ACTIONS  = PUSH_EVENTS + tuple(PRESS_ACTIONS)
+# Deep review 17-12-2026: every action slot in plain words, for the log. The
+# slot names themselves (out_on_url and so on) mean nothing to a user.
+ACTION_WORDS      = {
+    "out_on_url":             "output switched on",
+    "out_off_url":            "output switched off",
+    "shortpush_url":          "short press",
+    "longpush_url":           "long press",
+    "double_shortpush_url":   "double press",
+    "triple_shortpush_url":   "triple press",
+    "shortpush_longpush_url": "short then long press",
+    "longpush_shortpush_url": "long then short press",
+}
+
+
+def action_in_words(name, index):
+    """'relay 1's "output switched on" action'."""
+    return f'relay {int(index) + 1}\'s "{ACTION_WORDS.get(name, name)}" action'
 PUSH_MAX_URLS     = 5     # a Gen 1 action holds at most five URLs
 PUSH_CHECK_SECS   = 6 * 3600
 COMMAND_WINDOW    = 10    # an http-sourced change this soon after our command was ours
@@ -360,6 +413,7 @@ def merge_sql_logger_ignore(existing, extra=SQL_LOGGER_CHURN_STATES):
 _AUTH        = {"header": None}
 AUTH_REFUSED = set()      # addresses that answered 401 to their last request
 AUTH_HOSTS   = {}         # address -> True (wants a login) or False (/shelly said none)
+LOGIN_REJECTED = set()    # addresses that answered 401 to a request that carried the login
 
 
 def basic_auth_header(user, password):
@@ -373,6 +427,16 @@ def basic_auth_header(user, password):
 
 def set_credentials(user, password):
     _AUTH["header"] = basic_auth_header(str(user or "").strip(), str(password or ""))
+
+
+def forget_login_answers():
+    """Deep review 17-12-2026: after the login is changed, every address may
+    answer differently. A Shelly whose /shelly once said it had no login is
+    asked again, and an old refusal no longer colours the warning."""
+    AUTH_REFUSED.clear()
+    LOGIN_REJECTED.clear()
+    for host in [h for h, wants in AUTH_HOSTS.items() if wants is False]:
+        AUTH_HOSTS.pop(host, None)
 
 
 def pick_credentials(secret_user, secret_password, prefs):
@@ -398,53 +462,105 @@ def _note_auth_flag(host, body):
         AUTH_HOSTS[host] = flag
 
 
-def _http_get(url, timeout=HTTP_TIMEOUT):
-    """GET url, return response body string. Returns None on any failure.
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Deep review 17-12-2026: a redirect is refused, never followed. A Shelly
+    sends none, and urllib would carry the login header to wherever one
+    pointed. A refused redirect comes back as an HTTP error, so it reads as
+    the Shelly refusing the request."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+# Deep review 17-12-2026: one opener for every request, with no proxy (the
+# Mac's own proxy settings must never route a LAN request, with a login in it,
+# somewhere else) and no redirects.
+def _build_opener():
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
+
+_OPENER = _build_opener()
+
+
+def _urlopen(request, timeout):
+    return _OPENER.open(request, timeout=timeout)
+
+
+# Why a request brought no body back (deep review 17-12-2026). A command whose
+# reply was lost may still have been carried out; one the Shelly refused was not.
+NO_ANSWER = "no answer"   # nothing came back, or only part of a reply
+REFUSED   = "refused"     # the Shelly answered with an HTTP error
+LOGIN     = "login"       # it wants a login it was not given, or did not accept
+
+
+def _http_fetch(url, timeout=HTTP_TIMEOUT):
+    """GET url once: (body, None), or (None, why) with why one of NO_ANSWER,
+    REFUSED or LOGIN.
 
     v1.9.0: carries the Shelly login only to an address that needs one (its
     /shelly reply said auth true, or it answered 401), and never to /shelly
     itself. A 401 from an address that has not been sent the login is retried
-    once with it, unless /shelly said that address has no login. A 401 that
-    follows the login is remembered so the caller can say why the Shelly is
-    not answering."""
+    once with it. Deep review 17-12-2026: an address whose /shelly said it has
+    no login, but which answers 401, has its /shelly read again (that path is
+    always open), and gets the login only if it now says it has one. Errors
+    from http.client (a reply cut off part way) count as no answer, as a
+    timeout does, instead of escaping to the caller."""
     parts = urllib.parse.urlparse(url)
     host = parts.hostname
     is_info = parts.path == "/shelly"
-    for attempt in (0, 1):
+    rechecked = False
+    for _attempt in range(3):
         request = urllib.request.Request(url)
         header = _AUTH["header"]
         sent = bool(header and not is_info and host and AUTH_HOSTS.get(host) is True)
         if sent:
             request.add_header("Authorization", header)
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as resp:
+            with _urlopen(request, timeout=timeout) as resp:
                 body = resp.read().decode("utf-8")
         except urllib.error.HTTPError as exc:
-            if exc.code == 401 and host and not is_info:
-                if sent:
-                    AUTH_REFUSED.add(host)
-                elif header and attempt == 0 and AUTH_HOSTS.get(host) is not False:
-                    AUTH_HOSTS[host] = True
+            if exc.code != 401 or not host or is_info:
+                return None, REFUSED
+            if sent:
+                AUTH_REFUSED.add(host)
+                LOGIN_REJECTED.add(host)
+                return None, LOGIN
+            if header and AUTH_HOSTS.get(host) is not False:
+                AUTH_HOSTS[host] = True
+                continue
+            if header and not rechecked:
+                rechecked = True
+                _http_fetch(f"{parts.scheme}://{parts.netloc}/shelly", timeout)
+                if AUTH_HOSTS.get(host) is True:
                     continue
-                else:
-                    AUTH_REFUSED.add(host)
-            return None
-        except (OSError, UnicodeDecodeError):
-            # OSError covers urllib.error.URLError, socket timeouts and connection
-            # failures; UnicodeDecodeError covers a bad body. Real programming errors propagate.
-            return None
+            AUTH_REFUSED.add(host)
+            LOGIN_REJECTED.discard(host)
+            return None, LOGIN
+        except (OSError, http.client.HTTPException, ValueError):
+            # OSError covers urllib.error.URLError, socket timeouts and refused
+            # connections; http.client.HTTPException a reply cut off part way
+            # (IncompleteRead, BadStatusLine); ValueError a body that is not
+            # UTF-8. Real programming errors propagate.
+            return None, NO_ANSWER
         if host:
             if is_info:
                 _note_auth_flag(host, body)
             else:
                 AUTH_REFUSED.discard(host)
-        return body
-    return None
+                LOGIN_REJECTED.discard(host)
+        return body, None
+    return None, LOGIN
+
+
+def _http_get(url, timeout=HTTP_TIMEOUT):
+    """GET url, return the response body string, or None on any failure."""
+    return _http_fetch(url, timeout)[0]
 
 
 def _http_get_retry(url, timeout=HTTP_TIMEOUT):
-    """GET with a single quick retry — absorbs a one-off dropped packet or a
-    momentarily busy ESP8266 web server. Returns body string or None."""
+    """GET with a single quick retry - absorbs a one-off dropped packet or a
+    momentarily busy ESP8266 web server. Returns body string or None.
+    For reads only: a command is never sent twice (deep review 17-12-2026)."""
     body = _http_get(url, timeout)
     if body is None:
         time.sleep(RETRY_DELAY)
@@ -575,16 +691,26 @@ def meter_for_channel(status, ch):
         return None
 
 
-def accumulate_energy(raw_kwh, base_kwh, prev_total):
+def accumulate_energy(raw_kwh, base_kwh, prev_total, restarts_from_nought=True):
     """Indigo's running total from the Shelly's counter: (total, new base or None).
 
-    The Shelly's counter starts again from 0 when it restarts (Shelly's docs),
-    so the total is a stored base plus the counter. When base plus counter
-    falls below the last total, the Shelly has restarted: the last total
-    becomes the new base and nothing counted so far is lost.
+    A relay meter's counter starts again from 0 when the Shelly restarts
+    (Shelly's docs), so the total is a stored base plus the counter. When base
+    plus counter falls below the last total, the Shelly has restarted: the
+    last total becomes the new base and nothing counted so far is lost.
+
+    Deep review 17-12-2026: an EM or 3EM counter is a running total of the
+    meter's whole life, not of one run. A small step backwards there (a total
+    saved to flash a little before a power cut) is not a restart, and adding
+    the whole lifetime count again would double the total. For those
+    (`restarts_from_nought` False) any fall simply carries on from the last
+    total: the new base is the last total less the counter as it now reads.
+    A true reset to nought is handled the same way, losing nothing.
     """
     if prev_total is not None and base_kwh + raw_kwh < prev_total - ENERGY_DROP_KWH:
-        return prev_total + raw_kwh, prev_total
+        if restarts_from_nought:
+            return prev_total + raw_kwh, prev_total
+        return prev_total, prev_total - raw_kwh
     return base_kwh + raw_kwh, None
 
 
@@ -690,20 +816,37 @@ MODEL_RELAYS = {"SHSW-1": 1, "SHSW-PM": 1, "SHSW-L": 1, "SHSW-21": 2, "SHSW-25":
 MODEL_EMETERS = {"SHEM": 2, "SHEM-3": 3}
 
 
+def _is_private(a, b):
+    """True for the first two numbers of a private (RFC 1918) address."""
+    return a == 10 or (a == 172 and 16 <= b <= 31) or (a == 192 and b == 168)
+
+
 def parse_subnets(text):
     """(good, bad) from a typed list such as "192.168.1, 10.0.1.0/24": each good
-    one is the first three numbers. Commas, semicolons and spaces all separate."""
+    one is the first three numbers. Commas, semicolons and spaces all separate.
+
+    Deep review 17-12-2026: the forms the plugin itself shows are taken
+    ("192.168.1.", "192.168.1.x" and "192.168.1.*"); a mask other than /24 is
+    refused rather than quietly narrowed to one /24; and so is a range that
+    is not private, as a home network never is."""
     good, bad = [], []
     for token in re.split(r"[,;\s]+", str(text or "").strip()):
         if not token:
             continue
-        m = re.fullmatch(r"(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:\.\d{1,3}(?:/\d{1,2})?)?", token)
-        if m and all(int(g) <= 255 for g in m.groups()):
-            prefix = ".".join(str(int(g)) for g in m.groups())
-            if prefix not in good:
-                good.append(prefix)
-        else:
+        trimmed = re.sub(r"\.(?:x|\*)?$", "", token, flags=re.IGNORECASE)
+        m = re.fullmatch(r"(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:\.(\d{1,3})(?:/(\d{1,2}))?)?", trimmed)
+        if not m:
             bad.append(token)
+            continue
+        numbers = [int(g) for g in m.groups()[:3]]
+        last, mask = m.group(4), m.group(5)
+        if (any(n > 255 for n in numbers) or (last is not None and int(last) > 255)
+                or (mask is not None and int(mask) != 24) or not _is_private(*numbers[:2])):
+            bad.append(token)
+            continue
+        prefix = ".".join(str(n) for n in numbers)
+        if prefix not in good:
+            good.append(prefix)
     return good, bad
 
 
@@ -773,6 +916,11 @@ class Plugin(indigo.PluginBase):
         self._auth_warned  = set()   # dev.ids told their Shelly wants a login
         self._protection_seen = set()  # dev.ids whose overpower flags have been read once
         self._emeter_warned = set()  # dev.ids told their meter channel is not on the Shelly
+        # Deep review 17-12-2026
+        self._listener_lock = threading.Lock()   # one push-listener change at a time
+        self._listener_errors = {"at": 0.0, "quiet": 0}  # throttle for dropped connections
+        self._scan_lock    = threading.Lock()    # Discover and Add Devices never overlap
+        self._notes_said   = set()   # one-off notes already given (keys of any kind)
         self._load_credentials(pluginPrefs)
 
         if install_timestamp_filter:
@@ -786,6 +934,11 @@ class Plugin(indigo.PluginBase):
 
     def startup(self):
         self.logger.debug("startup()")
+        if _SECRETS_ERROR:
+            log(f"IndigoSecrets.py in /Library/Application Support/Perceptive Automation could "
+                f"not be read ({_SECRETS_ERROR}), so this plugin is using the values in its "
+                f"Configure dialog instead. Correct the file, then reload the plugin.",
+                level="ERROR")
         if self.push_enabled:
             self._start_push_server()
 
@@ -802,6 +955,16 @@ class Plugin(indigo.PluginBase):
 
     def triggerStartProcessing(self, trigger):
         self.triggers.append(trigger)
+        # Deep review 17-12-2026: a trigger tied to a relay that has since been
+        # deleted can never run. Say so once, instead of leaving it silent.
+        want = str(trigger.pluginProps.get("deviceId", "any") or "any")
+        if want == "any":
+            return
+        try:
+            indigo.devices[int(want)]
+        except (KeyError, ValueError, TypeError):
+            log(f'The trigger "{trigger.name}" is set to a Shelly relay that no longer exists, '
+                f"so it will never run. Open it and choose the relay again.", level="WARNING")
 
     def triggerStopProcessing(self, trigger):
         self.triggers = [t for t in self.triggers if t.id != trigger.id]
@@ -874,6 +1037,55 @@ class Plugin(indigo.PluginBase):
         # v1.6.1: a push seen while stopping must not fire a trigger when the
         # device is enabled again, possibly days later.
         self._moved.pop(dev.id, None)
+        # Deep review 17-12-2026: a device restarts when its address changes,
+        # usually to put a wrong device right. The first reading decides again;
+        # kept, the old flag skipped the start-up model and push set-up.
+        self._wrong_device.pop(dev.id, None)
+        self._wrong_warned.discard(dev.id)
+
+    def deviceDeleted(self, dev):
+        """Deep review 17-12-2026: take a deleted relay's addresses out of its
+        Shelly, which otherwise kept calling Indigo for a device that is gone.
+        Indigo's own deviceDeleted only stops the device, so that is done here
+        too. Off the callback thread, as it talks to the Shelly."""
+        if getattr(dev, "pluginId", PLUGIN_ID) != self.pluginId:
+            return
+        self.deviceStopComm(dev)
+        if dev.deviceTypeId == "shellyRelay":
+            threading.Thread(target=self._forget_deleted, args=(dev,), daemon=True).start()
+
+    def _forget_deleted(self, dev):
+        try:
+            with self._push_lock:
+                self._remove_push_locked(dev, only_this_device=True)
+        except Exception as exc:
+            self.logger.debug(f"{dev.name}: clearing a deleted device's addresses failed: {exc}")
+
+    def closedDeviceConfigUi(self, valuesDict, userCancelled, typeId, devId):
+        """Deep review 17-12-2026: a ticked or unticked Report Button Presses
+        reaches the Shelly as soon as the dialog is saved. A change of that box
+        alone does not restart the device, so nothing told the Shelly until the
+        six-hourly check or a plugin restart."""
+        if userCancelled or typeId != "shellyRelay":
+            return
+        want = as_bool((valuesDict or {}).get("report_presses"))
+        threading.Thread(target=self._push_after_save, args=(devId, want), daemon=True).start()
+
+    def _push_after_save(self, dev_id, want_report, wait=5.0):
+        """Wait (briefly) for Indigo to store the saved settings, then bring the
+        Shelly's actions into line with them."""
+        try:
+            deadline = time.time() + wait
+            while True:
+                dev = indigo.devices[dev_id]
+                if as_bool(dev.pluginProps.get("report_presses")) == want_report \
+                        or time.time() >= deadline:
+                    break
+                time.sleep(0.25)
+            if dev.enabled:
+                self._ensure_push(dev)
+        except Exception as exc:
+            self.logger.debug(f"device {dev_id}: push set-up after saving failed: {exc}")
 
     @staticmethod
     def didDeviceCommPropertyChange(oldDevice, newDevice):
@@ -892,15 +1104,9 @@ class Plugin(indigo.PluginBase):
         # ended the loop, and with it all polling, until the plugin restarted.
         try:
             while True:
+                started = time.time()
                 try:
-                    for dev in indigo.devices.iter("self"):
-                        try:
-                            if dev.enabled:
-                                self._update_device(dev)
-                        except self.StopThread:
-                            raise
-                        except Exception as exc:
-                            log(f"{getattr(dev, 'name', '?')}: poll error: {exc}", level="WARNING")
+                    self._poll_all()
                 except self.StopThread:
                     raise
                 except Exception as exc:
@@ -908,9 +1114,35 @@ class Plugin(indigo.PluginBase):
                 if self.push_enabled and (time.time() - self._push_checked) >= PUSH_CHECK_SECS:
                     self._push_checked = time.time()
                     threading.Thread(target=self._ensure_push_all, daemon=True).start()
-                self.sleep(POLL_SECS)
+                # Deep review 17-12-2026: a check every POLL_SECS, not POLL_SECS
+                # after the last one finished.
+                self.sleep(max(1.0, POLL_SECS - (time.time() - started)))
         except self.StopThread:
             pass
+
+    def _poll_all(self):
+        """Read every enabled device once.
+
+        Deep review 17-12-2026: Shellys at different addresses are read side by
+        side, up to POLL_WORKERS at a time, so one that is switched off (five
+        seconds a try) no longer holds up every other. Devices on the same
+        Shelly are read one after another on one thread, so no Shelly is ever
+        asked two things at once: the ESP8266 units drop requests when busy."""
+        groups = {}
+        for dev in indigo.devices.iter("self"):
+            if dev.enabled:
+                ip = str(dev.pluginProps.get("ip_address", "") or "").strip()
+                groups.setdefault(ip or f"no address {dev.id}", []).append(dev)
+
+        def poll_group(devs):
+            for dev in devs:
+                try:
+                    self._update_device(dev)
+                except Exception as exc:
+                    log(f"{getattr(dev, 'name', '?')}: poll error: {exc}", level="WARNING")
+            return None
+
+        scan_hosts(list(groups.values()), poll_group, workers=POLL_WORKERS)
 
     # ── Polling ───────────────────────────────────────────────────────
 
@@ -922,23 +1154,32 @@ class Plugin(indigo.PluginBase):
         elif dev.deviceTypeId == "shellyEnergyMeter":
             self._update_emeter(dev)
 
-    def _fetch_status(self, dev):
+    def _fetch_status(self, dev, recover=True):
         """Fetch /status from the device (one retry). Returns parsed dict or None.
 
         Reachability failures are logged once on the way down and once on
-        recovery — not on every poll — so a flaky device can't flood the log.
+        recovery - not on every poll - so a flaky device can't flood the log.
         The device's UI error state still tracks the live condition.
+
+        Deep review 17-12-2026: a device already reported down is asked once,
+        not twice, so a Shelly that is switched off costs one timeout a check.
+        A reply that cannot be read, or is not a Shelly's status, counts as a
+        failed check (said once, with an error state) instead of a WARNING
+        every 30 seconds for ever. With `recover` False the caller decides,
+        once it has found what it needs in the reply, that the check was good.
         """
         ip = dev.pluginProps.get("ip_address", "").strip()
         if not ip:
             # v1.5.3: once, not every 30 seconds for ever.
             if dev.id not in self._no_ip_warned:
                 self._no_ip_warned.add(dev.id)
-                log(f"{dev.name}: no IP address configured - open the device and enter one",
-                    level="WARNING")
+                log(f"{dev.name}: it has no IP address, so it cannot be checked. Open the "
+                    f"device and enter one.", level="WARNING")
             return None
         self._no_ip_warned.discard(dev.id)
-        body = _http_get_retry(f"http://{ip}/status")
+        url = f"http://{ip}/status"
+        down = self._fail_state.get(dev.id, 0) >= FAIL_WARN_AFTER
+        body = _http_get(url) if down else _http_get_retry(url)
         if body is None:
             if auth_refused(ip):
                 self._warn_auth(dev, ip)
@@ -947,12 +1188,18 @@ class Plugin(indigo.PluginBase):
         self._auth_warned.discard(dev.id)
         try:
             status = json.loads(body)
-        except json.JSONDecodeError:
-            log(f"{dev.name}: invalid JSON from {ip}", level="WARNING")
+        except ValueError:
+            self._note_failure(dev, ip, problem="what it sent back could not be read, so it "
+                                                "may not be a Shelly")
             return None
-        if not isinstance(status, dict) or not self._identity_ok(dev, ip, status.get("mac")):
+        if not isinstance(status, dict):
+            self._note_failure(dev, ip, problem="what it sent back is not a Shelly's status, "
+                                                "so it may not be a Shelly")
             return None
-        self._note_recovery(dev)
+        if not self._identity_ok(dev, ip, status.get("mac")):
+            return None
+        if recover:
+            self._note_recovery(dev)
         return status
 
     # ── Password (v1.9.0) ─────────────────────────────────────────────
@@ -968,11 +1215,19 @@ class Plugin(indigo.PluginBase):
         if dev.id in self._auth_warned:
             return
         self._auth_warned.add(dev.id)
-        if _AUTH["header"]:
+        # Deep review 17-12-2026: "did not accept" only when the login was
+        # really sent. Before, a login set in Configure was enough for the
+        # warning to blame it, even when it had never been tried.
+        if ip in LOGIN_REJECTED:
             log(f"{dev.name}: the Shelly at {ip} did not accept the username and password "
                 f"this plugin sent. Check them in Plugins -> Shelly Gen 1 -> Configure (or "
                 f"SHELLY_GEN1_USERNAME and SHELLY_GEN1_PASSWORD in IndigoSecrets.py) against the login "
                 f"set on the Shelly. One login is used for every Shelly.", level="WARNING")
+        elif _AUTH["header"]:
+            log(f"{dev.name}: the Shelly at {ip} asks for a username and password, but its own "
+                f"information page says it has no login set, so the plugin has not sent one. "
+                f"It looks again at the next check. If the Shelly has a login, check it is "
+                f"switched on in the Shelly's own settings.", level="WARNING")
         else:
             log(f"{dev.name}: the Shelly at {ip} asks for a username and password. Enter "
                 f"them in Plugins -> Shelly Gen 1 -> Configure, or set SHELLY_GEN1_USERNAME and "
@@ -994,6 +1249,10 @@ class Plugin(indigo.PluginBase):
         if not found:
             return True                       # nothing to compare - trust the address
         if not stored:
+            # Deep review 17-12-2026: no MAC stored means the device was given
+            # a new address, so an old wrong-device flag no longer applies.
+            if self._wrong_device.pop(dev.id, None):
+                self._wrong_warned.discard(dev.id)
             self._update_props(dev, {"mac_address": found})
             # v1.6.1: said at INFO - this is the moment identity is decided.
             log(f"{dev.name}: recorded {found} as this device's MAC address "
@@ -1117,39 +1376,49 @@ class Plugin(indigo.PluginBase):
         """
         return bool(dev.pluginProps.get("expected_absent", False))
 
-    def _note_failure(self, dev, ip):
+    def _note_failure(self, dev, ip, problem=None, search=True):
         """Count a consecutive poll failure; log only the first and then every
         FAIL_REMIND_EVERY-th, to keep the log readable during an outage.
 
-        For a device marked as often unpowered — a car that has driven off, an
-        appliance plug switched off at the wall — not answering is the NORMAL
+        For a device marked as often unpowered - a car that has driven off, an
+        appliance plug switched off at the wall - not answering is the NORMAL
         state, so it is reported at INFO instead. What it is NOT is silent:
         the failure is still counted, the device still carries its unreachable
         error state, and the line still appears. Quietening the log must never
         become hiding the device, because a thing that is allowed to go quiet
         is a thing whose death nobody notices.
+
+        Deep review 17-12-2026: `problem` is a check the Shelly answered but
+        whose reply was no use (it says what was wrong). It is counted and
+        said the same way, with the error state "bad reply". With `search`
+        False (the reply came from this very Shelly, by its MAC) the device is
+        not looked for elsewhere on the network.
         """
         with self._state_lock:                  # v1.6.1: polls run on several threads
             fails = self._fail_state.get(dev.id, 0) + 1
             self._fail_state[dev.id] = fails
         level = "INFO" if self._expected_absent(dev) else "WARNING"
+        what = (f"the Shelly at {ip} answered, but {problem}" if problem
+                else f"no answer from {ip}")
         # v1.5.3: FAIL_WARN_AFTER polls in a row (about 1.5 minutes) before the
         # device is called down. A single missed poll had raised a WARNING: the
         # garage light produced five in 25 minutes on 19-09-2026, each answering
         # again 30 seconds later. The error state waits for the same threshold.
         if fails < FAIL_WARN_AFTER:
-            self.logger.debug(f"{dev.name}: no response from {ip} (poll {fails}, retrying)")
+            self.logger.debug(f"{dev.name}: {what} (check {fails} of {FAIL_WARN_AFTER} "
+                              f"before it is reported)")
         elif fails == FAIL_WARN_AFTER:
-            dev.setErrorStateOnServer("unreachable")
+            dev.setErrorStateOnServer("bad reply" if problem else "unreachable")
             # v1.6.0: a device that is NOT often away may simply have a new
             # address. Look for it by MAC (throttled, and never for a car).
-            if not self._expected_absent(dev) and dev.pluginProps.get("mac_address"):
+            if search and not self._expected_absent(dev) and dev.pluginProps.get("mac_address"):
                 threading.Thread(target=self._relocate, args=(dev.id,), daemon=True).start()
-            log(f"{dev.name}: no response from {ip} for {fails} polls in a row — "
-                f"suppressing repeats until it recovers", level=level)
+            log(f"{dev.name}: {what}, at {number_in_words(fails)} checks in a row "
+                f"({time_in_words(fails * POLL_SECS)}). It is reported again only now and "
+                f"then until it is put right.", level=level)
         elif fails % FAIL_REMIND_EVERY == 0:
-            log(f"{dev.name}: still no response from {ip} ({fails} consecutive failed polls)",
-                level=level)
+            log(f"{dev.name}: still {what}, after {fails} checks in a row "
+                f"({time_in_words(fails * POLL_SECS)}).", level=level)
 
     def _note_recovery(self, dev):
         """Log recovery and clear the error state if the device had been failing.
@@ -1162,40 +1431,56 @@ class Plugin(indigo.PluginBase):
         state, could miss a dead Shelly."""
         fails = self._fail_state.get(dev.id, 0)
         if fails >= FAIL_WARN_AFTER:
-            log(f"{dev.name}: responding again after {fails} failed poll(s)", level="INFO")
+            log(f"{dev.name}: answering properly again after {fails} failed checks "
+                f"({time_in_words(fails * POLL_SECS)}).", level="INFO")
         elif fails:
-            self.logger.debug(f"{dev.name}: answered again after {fails} missed poll(s)")
+            self.logger.debug(f"{dev.name}: answered again after {fails} missed "
+                              f"check{'' if fails == 1 else 's'}")
         self._fail_state[dev.id] = 0
         if dev.errorState:
             dev.setErrorStateOnServer("")
 
     def _update_relay(self, dev):
+        """Read the relay and bring Indigo up to date. True when the relay was
+        read (deep review 17-12-2026: a read-back after a lost command reply
+        needs to know), None when it could not be."""
         started = time.time()
         prev_read = self._last_read.get(dev.id, 0)
         self._last_read[dev.id] = started
-        status = self._fetch_status(dev)
+        status = self._fetch_status(dev, recover=False)
         if status is None:
-            return
+            return None
+        ip = dev.pluginProps.get("ip_address", "").strip()
         ch = relay_channel(dev.pluginProps)
         relays = status.get("relays")
         if isinstance(relays, list) and not 0 <= ch < len(relays):
+            self._note_recovery(dev)
             self._warn_no_such_relay(dev, ch, len(relays))
-            return
+            return None
         if relays is None and "rollers" in status:
+            self._note_recovery(dev)
             self._warn_no_such_relay(dev, ch, 0, roller=True)
-            return
+            return None
         try:
             relay = relays[ch]
             is_on = bool(relay["ison"])
         except (KeyError, IndexError, TypeError):
-            log(f"{dev.name}: unexpected relay status format", level="WARNING")
-            return
+            # Deep review 17-12-2026: counted as a failed check, said once with
+            # an error state, not a WARNING every 30 seconds for ever.
+            self._note_failure(dev, ip, search=False, problem=(
+                "it reports no relays, so it may be a model without any, such as an i3"
+                if not isinstance(relays, list) else
+                f"its reply does not say whether relay {ch + 1} is on or off"))
+            return None
+        self._note_recovery(dev)
         self._channel_warned.discard(dev.id)
         # v1.6.1: a push that arrived while this request was out is newer than
         # this reading. Writing the reading would flip the state back, and the
-        # push's own read-back follows anyway.
-        if self._push_at.get(dev.id, 0) > started:
-            return
+        # push's own read-back follows anyway. Deep review 17-12-2026: so is a
+        # command Indigo sent while it was out; the reading may predate it.
+        if (self._push_at.get(dev.id, 0) > started
+                or self._last_command.get(dev.id, 0) > started):
+            return True
         after = []
         try:
             with self._dev_lock(dev.id):
@@ -1212,6 +1497,7 @@ class Plugin(indigo.PluginBase):
                 except Exception as exc:
                     log(f"{dev.name}: a follow-up to its reading failed: {exc}",
                         level="WARNING")
+        return True
 
     def _write_relay_reading(self, dev_id, relay, is_on, prev_read, status, ch, after):
         """The second half of _update_relay, under the device's lock: an Energy
@@ -1226,7 +1512,10 @@ class Plugin(indigo.PluginBase):
         # previous reading (not merely within ten seconds - a command whose
         # reply was lost would otherwise count as someone else's), or it is
         # the timer ending Indigo's own pulse.
-        ours = ((source == "http" and self._last_command.get(dev.id, 0) >= prev_read)
+        # Deep review 17-12-2026: with no command sent since the plugin started
+        # there is nothing to credit; 0 >= 0 made the first reading Indigo's.
+        command_at = self._last_command.get(dev.id)
+        ours = ((source == "http" and command_at is not None and command_at >= prev_read)
                 or (source == "timer" and now < self._pulse_until.get(dev.id, 0)))
         who = "Indigo" if ours else switch_source_label(source)
         kv = [{"key": "onOffState", "value": is_on}]
@@ -1239,10 +1528,14 @@ class Plugin(indigo.PluginBase):
             kv.append({"key": "lastChangedBy", "value": who})
         # v1.8.0: power and energy, in the same call so SQL Logger keeps one row.
         kv += self._meter_states(dev, status, ch, after)
-        # v1.9.0: the Shelly's overpower and overtemperature flags.
-        kv += self._protection_states(dev, relay, status, after)
+        # v1.9.0: the Shelly's overpower and overtemperature flags. Deep review
+        # 17-12-2026: a trip is announced only once its state is written; if
+        # the write fails it is announced at the next reading, not every one.
+        trips = []
+        kv += self._protection_states(dev, relay, status, trips)
         # v1.7.0: never clears the error state; only _note_recovery does.
         dev.updateStatesOnServer(kv, clearErrorState=False)
+        after.extend(trips)
         if moved and who and who != "Indigo":
             name = dev.name
             after.append(lambda: self._log_activity(
@@ -1251,7 +1544,7 @@ class Plugin(indigo.PluginBase):
         if self.debug:
             log(f"{dev.name}: {'ON' if is_on else 'OFF'}")
 
-    def _protection_states(self, dev, relay, status, after):
+    def _protection_states(self, dev, relay, status, trips):
         """The overpower and overtemperature flags as state writes, and a trigger
         and a WARNING when one goes from clear to set.
 
@@ -1279,8 +1572,8 @@ class Plugin(indigo.PluginBase):
                                         "overheated"}
             name, dev_id = dev.name, dev.id
             text = join_words([words[t] for t in tripped])
-            after.append(lambda: log(f'"{name}" has reported {text}.', level="WARNING"))
-            after.append(lambda: self._fire_trigger("protectionTripped", dev_id))
+            trips.append(lambda: log(f'"{name}" has reported {text}.', level="WARNING"))
+            trips.append(lambda: self._fire_trigger("protectionTripped", dev_id))
         return [{"key": k, "value": v} for k, v in flags.items()]
 
     def _log_activity(self, message):
@@ -1344,7 +1637,7 @@ class Plugin(indigo.PluginBase):
         watts, watt_minutes = reading
         return self._native_energy_states(dev, watts, watt_minutes / WATT_MINUTES_PER_KWH, after)
 
-    def _native_energy_states(self, dev, watts, counter_kwh, after):
+    def _native_energy_states(self, dev, watts, counter_kwh, after, restarts_from_nought=True):
         """Indigo's native power and energy states from a reading: watts, and
         the Shelly's own energy counter in kWh (which starts again from nought
         when the Shelly restarts, so the total is carried here). Used for relay
@@ -1364,11 +1657,13 @@ class Plugin(indigo.PluginBase):
             fresh = as_bool(props.get("energy_restart"))
             base  = 0.0 if fresh else coerce_float(props.get("energy_base_kwh"), 0.0)
             prev  = None if fresh else coerce_float(dev.states.get("accumEnergyTotal"), None)
-            total, new_base = accumulate_energy(counter_kwh, base, prev)
+            total, new_base = accumulate_energy(counter_kwh, base, prev, restarts_from_nought)
             if new_base is not None:
                 self._log_activity(f'"{dev.name}": the Shelly restarted and its energy count '
                                    f'began again from nought; the total carries on from '
-                                   f'{prev:.3f} kWh')
+                                   f'{prev:.3f} kWh' if restarts_from_nought else
+                                   f'"{dev.name}": the Shelly\'s energy count went backwards; '
+                                   f'the total carries on from {prev:.3f} kWh')
             if fresh or new_base is not None:
                 self._save_energy_base(dev, base if new_base is None else new_base)
             kv.append({"key": "accumEnergyTotal", "value": round(total, 3),
@@ -1436,7 +1731,10 @@ class Plugin(indigo.PluginBase):
                    "uiValue": f"{reading['returned_kwh']:.3f} kWh"})
         kv.append({"key": "summary", "value": (f"{watts:.0f} W at {volts:.0f} V"
                                                if volts is not None else f"{watts:.0f} W")})
-        kv += self._native_energy_states(dev, watts, reading["total_kwh"], after)
+        # Deep review 17-12-2026: an EM total is the meter's whole life, so a
+        # fall carries on from the last total rather than being added again.
+        kv += self._native_energy_states(dev, watts, reading["total_kwh"], after,
+                                         restarts_from_nought=False)
         dev.updateStatesOnServer(kv, clearErrorState=False)
         if self.debug:
             log(f"{dev.name}: {watts:.1f} W")
@@ -1515,14 +1813,18 @@ class Plugin(indigo.PluginBase):
                 f"github.com/Highsteads/ShellyGen1, so it can be marked as proven.")
 
     def _update_adc(self, dev):
-        status = self._fetch_status(dev)
+        status = self._fetch_status(dev, recover=False)
         if status is None:
             return
         try:
             voltage = float(status["adcs"][0]["voltage"])
         except (KeyError, IndexError, TypeError, ValueError):
-            log(f"{dev.name}: unexpected ADC status format", level="WARNING")
+            # Deep review 17-12-2026: counted as a failed check and said once.
+            self._note_failure(dev, dev.pluginProps.get("ip_address", "").strip(), search=False,
+                               problem="its reply has no voltage reading, so it may not be "
+                                       "a Shelly UNI")
             return
+        self._note_recovery(dev)
         # One call, so SQL Logger stores one history row per reading (v1.5.2).
         dev.updateStatesOnServer([
             {"key": "onOffState", "value": True},
@@ -1561,7 +1863,8 @@ class Plugin(indigo.PluginBase):
     def actionControlDevice(self, action, dev, callerWaitingForResult):
         ip = dev.pluginProps.get("ip_address", "").strip()
         if not ip:
-            log(f"{dev.name}: no IP configured", level="ERROR")
+            log(f"{dev.name}: it has no IP address, so the command was not sent. Open the "
+                f"device and enter one.", level="ERROR")
             return
 
         if action.deviceAction == indigo.kDeviceAction.TurnOn:
@@ -1573,30 +1876,94 @@ class Plugin(indigo.PluginBase):
         elif action.deviceAction == indigo.kDeviceAction.RequestStatus:
             # v1.5.3: Send Status Request used to do nothing at all on a relay.
             self._update_device(dev)
+        else:
+            # Deep review 17-12-2026: said, rather than dropped without a word.
+            log(f"{dev.name}: that action is not supported on a Shelly relay "
+                f"({action.deviceAction}).", level="WARNING")
 
     def _refuse_wrong_device(self, dev):
         found = self._wrong_device.get(dev.id)
         if found:
-            log(f"{dev.name}: command not sent - the Shelly at its address is {found}, "
-                f"not this device", level="ERROR")
+            log(f"{dev.name}: the command was not sent, because the Shelly at its address is "
+                f"{found}, not this device.", level="ERROR")
             return True
         return False
 
     def _relay_cmd(self, dev, ip, turn):
+        """Send one on, off or toggle command.
+
+        Deep review 17-12-2026: sent ONCE. It used to go through the read
+        retry, so a command whose reply was lost (the Shelly had acted, the
+        answer never arrived) was sent again: a toggle then undid itself. With
+        no reply, the plugin says so, never sends it again, and reads the relay
+        back off the action thread to show what really happened."""
         if self._refuse_wrong_device(dev):
             return
         self._last_command[dev.id] = time.time()
         ch = relay_channel(dev.pluginProps)              # v1.8.0: was always relay 0
-        body = _http_get_retry(f"http://{ip}/relay/{ch}?turn={turn}")
+        body, why = _http_fetch(f"http://{ip}/relay/{ch}?turn={turn}")
         if body is None:
-            log(f"{dev.name}: relay command '{turn}' failed — no response from {ip}", level="ERROR")
+            self._command_went_unanswered(dev, ip, COMMAND_WORDS.get(turn, turn), why)
             return
         try:
-            is_on = bool(json.loads(body).get("ison", turn == "on"))
-        except (json.JSONDecodeError, AttributeError):
+            reply = json.loads(body)
+        except ValueError:
+            reply = None
+        ison = reply.get("ison") if isinstance(reply, dict) else None
+        if ison is None:
+            if turn == "toggle":
+                # A toggle's outcome is known only from the Shelly: read it.
+                threading.Thread(target=self._safe_update, args=(dev.id,), daemon=True).start()
+                return
             is_on = (turn == "on")
+        else:
+            is_on = bool(ison)
         self._write_own_switch(dev, is_on)
         self._log_activity(f'sent "{dev.name}" {"on" if is_on else "off"}')
+
+    def _command_went_unanswered(self, dev, ip, what, why, read_back=True):
+        """A command that brought no reply back: say why in plain words and,
+        when the Shelly may have acted, read the relay back to show the truth."""
+        if why == REFUSED:
+            log(f"{dev.name}: the Shelly at {ip} refused the command to {what}, so the relay "
+                f"did not switch.", level="ERROR")
+            return
+        if why == LOGIN:
+            log(f"{dev.name}: the Shelly at {ip} wants a username and password before it "
+                f"will {what}, so the relay did not switch. Check the login in Plugins -> "
+                f"Shelly Gen 1 -> Configure.", level="ERROR")
+            return
+        log(f"{dev.name}: the Shelly at {ip} did not reply to the command to {what}, so the "
+            f"relay may or may not have switched. The command was not sent again, so it "
+            f"cannot have been carried out twice; the plugin is reading the relay back to "
+            f"show its real state.", level="WARNING")
+        if read_back:
+            threading.Thread(target=self._read_back_after_silence, args=(dev.id,),
+                             daemon=True).start()
+
+    def _read_back_after_silence(self, dev_id):
+        """Read a relay once after a command went unanswered and say what it is."""
+        try:
+            dev = indigo.devices[dev_id]
+        except KeyError:
+            return
+        read = None
+        try:
+            if dev.enabled:
+                read = self._update_relay(dev)
+        except Exception as exc:
+            self.logger.debug(f"{dev.name}: read-back failed: {exc}")
+        if not read:
+            log(f"{dev.name}: the relay could not be read back either, so Indigo keeps "
+                f"showing the last state it knew until the Shelly answers a check again.",
+                level="WARNING")
+            return
+        try:
+            is_on = bool(indigo.devices[dev_id].states.get("onOffState"))
+        except KeyError:
+            return
+        log(f"{dev.name}: read back after the missing reply, the relay is "
+            f"{'on' if is_on else 'off'}.")
 
     def _write_own_switch(self, dev, is_on):
         """Record a switch Indigo itself made, with Indigo as who did it.
@@ -1622,9 +1989,16 @@ class Plugin(indigo.PluginBase):
         except KeyError:
             log(f"Pulse Relay: device {action.deviceId} no longer exists", level="ERROR")
             return
+        # Deep review 17-12-2026: a device switched off in Indigo is not checked,
+        # so whatever now answers at its address is unknown. Never pulse it.
+        if not getattr(dev, "enabled", True):
+            log(f"{dev.name}: it is switched off in Indigo, so the pulse was not sent.",
+                level="WARNING")
+            return
         ip  = dev.pluginProps.get("ip_address", "").strip()
         if not ip:
-            log(f"{dev.name}: no IP configured", level="ERROR")
+            log(f"{dev.name}: it has no IP address, so the pulse was not sent. Open the "
+                f"device and enter one.", level="ERROR")
             return
         if self._refuse_wrong_device(dev):
             return
@@ -1638,17 +2012,24 @@ class Plugin(indigo.PluginBase):
         self._last_command[dev.id] = time.time()
         self._pulse_until[dev.id] = time.time() + seconds + COMMAND_WINDOW
         ch = relay_channel(dev.pluginProps)              # v1.8.0: was always relay 0
-        body = _http_get_retry(f"http://{ip}/relay/{ch}?turn=on&timer={seconds}")
+        # Deep review 17-12-2026: sent once. A pulse whose reply was lost used
+        # to be sent again, which could pulse a garage door twice.
+        body, why = _http_fetch(f"http://{ip}/relay/{ch}?turn=on&timer={seconds}")
         if body is None:
-            log(f"{dev.name}: pulse failed — no response from {ip}", level="ERROR")
+            self._command_went_unanswered(dev, ip, f"pulse for {seconds_in_words(seconds)}", why)
+            if why == NO_ANSWER:
+                self._read_back_later(dev.id, seconds + PULSE_REPOLL_SECS)
             return
         # A pulse moves something in the house (a garage door), so it keeps its
         # event-log line.
-        log(f"{dev.name}: pulsed ON for {seconds} seconds")
+        log(f"{dev.name}: pulsed on for {seconds_in_words(seconds)}")
         self._write_own_switch(dev, True)
         # v1.5.3: read it back once the timer has run. Indigo used to show ON
         # until the next 30-second poll after the relay had already opened.
-        timer = threading.Timer(seconds + PULSE_REPOLL_SECS, self._safe_update, args=(dev.id,))
+        self._read_back_later(dev.id, seconds + PULSE_REPOLL_SECS)
+
+    def _read_back_later(self, dev_id, delay):
+        timer = threading.Timer(delay, self._safe_update, args=(dev_id,))
         timer.daemon = True
         timer.start()
 
@@ -1685,6 +2066,9 @@ class Plugin(indigo.PluginBase):
             self.log_activity = bool(valuesDict.get("logActivityToEventLog", False))
             self._load_credentials(valuesDict)           # v1.9.0
             self._auth_warned.clear()
+            # Deep review 17-12-2026: with a login added or changed, an address
+            # whose /shelly once said "no login" is asked again.
+            forget_login_answers()
             old = (self.push_enabled, self.push_port, self.server_ip)
             self._load_push_prefs(valuesDict)
             new = (self.push_enabled, self.push_port, self.server_ip)
@@ -1695,6 +2079,12 @@ class Plugin(indigo.PluginBase):
                 threading.Thread(target=self._apply_push_change, args=(old,), daemon=True).start()
 
     def _apply_push_change(self, old):
+        # Deep review 17-12-2026: one change at a time. Two quick saves ran two
+        # of these together and could leave a listener running with no owner.
+        with self._listener_lock:
+            self._apply_push_change_locked(old)
+
+    def _apply_push_change_locked(self, old):
         old_enabled, old_port, _old_ip = old
         if self.push_server and (not self.push_enabled or self.push_port != old_port):
             try:
@@ -1725,6 +2115,9 @@ class Plugin(indigo.PluginBase):
             self._wrong_warned.discard(dev_id)
             dev.setErrorStateOnServer("")
             accepted.append(f"{dev.name} is now {found}")
+            # Deep review 17-12-2026: read it at once and point the new Shelly's
+            # actions at Indigo, instead of waiting for the six-hourly check.
+            threading.Thread(target=self._safe_update, args=(dev_id, True), daemon=True).start()
         log("Accepted replaced Shellys: " + "; ".join(accepted) + "."
             if accepted else "No device is waiting for a replaced Shelly to be accepted.")
         return True
@@ -1736,7 +2129,25 @@ class Plugin(indigo.PluginBase):
         threading.Thread(target=self._add_relay_devices, daemon=True).start()
         return True
 
+    def _one_scan_at_a_time(self, name):
+        """Deep review 17-12-2026: Discover and Add Devices for Other Relays both
+        make devices from what they read, so two at once could make the same
+        relay twice. True when this run may go ahead (the caller releases)."""
+        if self._scan_lock.acquire(blocking=False):
+            return True
+        log(f"{name} was not started, because a search for Shellys is already running. "
+            f"Wait for it to finish, then try again.", level="WARNING")
+        return False
+
     def _add_relay_devices(self):
+        if not self._one_scan_at_a_time("Add Devices for Other Relays"):
+            return
+        try:
+            self._add_relay_devices_locked()
+        finally:
+            self._scan_lock.release()
+
+    def _add_relay_devices_locked(self):
         try:
             if not self._relay_devices_by_ip():
                 log("There are no Shelly relay devices to copy from. Make one for the "
@@ -1798,7 +2209,9 @@ class Plugin(indigo.PluginBase):
                 continue
             have = {relay_channel_of(d) for d in devs}
             for ch in range(min(len(relays), MAX_CHANNEL + 1)):
-                if ch in have:
+                # Deep review 17-12-2026: looked at again just before making,
+                # in case a device for it was made meanwhile.
+                if ch in have or self._address_owner(ip, 0, "shellyRelay", ch):
                     continue
                 name = self._free_name(f"{first.name} - Relay {ch + 1}")
                 props = {"ip_address": ip, "channel": str(ch),
@@ -1826,20 +2239,20 @@ class Plugin(indigo.PluginBase):
 
     def _default_subnets(self):
         """Where to look when the user has not said: SHELLY_DISCOVERY_SUBNETS,
-        else the Indigo server's own subnet, else the subnets of the devices
-        already made."""
+        the Indigo server's own subnet and the subnets of the devices already
+        made, in that order, up to MAX_SUBNETS. Deep review 17-12-2026: all
+        three together. The devices' subnets used to count only when the other
+        two were blank, so a house with its Shellys on a separate network
+        scanned only the server's and found nothing."""
         good, _bad = parse_subnets(_SECRETS_SUBNETS)
-        if not good:
-            good, _bad = parse_subnets(self.server_ip)
-        if not good:
-            seen = []
-            try:
-                for dev in indigo.devices.iter("self"):
-                    got, _b = parse_subnets(dev.pluginProps.get("ip_address", ""))
-                    seen += [g for g in got if g not in seen]
-            except Exception as exc:
-                self.logger.debug(f"default subnets: {exc}")
-            good = seen
+        server, _bad = parse_subnets(self.server_ip)
+        good += [g for g in server if g not in good]
+        try:
+            for dev in indigo.devices.iter("self"):
+                got, _b = parse_subnets(dev.pluginProps.get("ip_address", ""))
+                good += [g for g in got if g not in good]
+        except Exception as exc:
+            self.logger.debug(f"default subnets: {exc}")
         return good[:MAX_SUBNETS]
 
     def getMenuActionConfigUiValues(self, menuId):
@@ -1856,10 +2269,12 @@ class Plugin(indigo.PluginBase):
         good, bad = parse_subnets(valuesDict.get("subnets", ""))
         errors = indigo.Dict()
         if bad:
-            errors["subnets"] = (f"Not understood: {', '.join(bad)}. Type the first three "
-                                 f"numbers of each subnet, for example 192.168.1.")
+            errors["subnets"] = (f"Not understood or not allowed: {', '.join(bad)}. Type the "
+                                 f"first three numbers of each private subnet (starting 10, "
+                                 f"172.16 to 172.31, or 192.168), for example 192.168.1.x. "
+                                 f"Only whole /24 subnets can be scanned")
         elif not good:
-            errors["subnets"] = "Type at least one subnet, for example 192.168.1."
+            errors["subnets"] = "Type at least one subnet, for example 192.168.1.x"
         elif len(good) > MAX_SUBNETS:
             errors["subnets"] = f"Up to {number_in_words(MAX_SUBNETS)} subnets at a time."
         if len(errors):
@@ -1872,10 +2287,14 @@ class Plugin(indigo.PluginBase):
         """Find Gen 1 Shellys on the subnets and say what each is. With `add`,
         make the devices for those this plugin supports and has no device for.
         Never stops the plugin: a failure is one WARNING."""
+        if not self._one_scan_at_a_time("Discover Gen 1 Shellys"):
+            return
         try:
             self._discover_inner(prefixes, add)
         except Exception as exc:
             log(f"Discover Gen 1 Shellys stopped: {exc}", level="WARNING")
+        finally:
+            self._scan_lock.release()
 
     def _discover_inner(self, prefixes, add):
         where = join_words([f"{p}.x" for p in prefixes])
@@ -1891,20 +2310,19 @@ class Plugin(indigo.PluginBase):
                 f"the Shelly Direct plugin.")
             return
         found.sort(key=lambda i: tuple(int(n) for n in i["ip"].split(".")))
-        by_mac = {}
-        for dev in indigo.devices.iter("self"):
-            mac = normalise_mac(dev.pluginProps.get("mac_address", ""))
-            if mac:
-                by_mac.setdefault(mac, []).append(dev.name)
         count = len(found)
         log(f"Found {number_in_words(count)} Gen 1 Shelly" + ("" if count == 1 else "s")
             + f" on {where}.")
         to_make = []
         for info in found:
             model = model_name(info["type"])
-            known = by_mac.get(info["mac"])
+            known = [d.name for d in self._devices_of(info)]
             if known:
                 log(f"{info['ip']} is a {model} and already has a device ({join_words(known)}).")
+                # Deep review 17-12-2026: one device is not all of them. Its
+                # other relays or meter channels are made too, if missing.
+                if info["type"] in MODEL_RELAYS:
+                    to_make.append(info)
             elif info["type"] in MODEL_RELAYS:
                 extra = " It is password protected." if info["auth"] else ""
                 log(f"{info['ip']} is a {model} and has no device yet.{extra}")
@@ -1915,8 +2333,9 @@ class Plugin(indigo.PluginBase):
         if not to_make:
             return
         if not add:
-            log("To make devices for the ones with none, choose Discover Gen 1 Shellys "
-                "again and tick the box to make them.")
+            if any(not self._devices_of(info) for info in to_make):
+                log("To make devices for the ones with none, choose Discover Gen 1 Shellys "
+                    "again and tick the box to make them.")
             return
         folder = self._default_folder()
         made = []
@@ -1932,6 +2351,20 @@ class Plugin(indigo.PluginBase):
             log("Each new device checks its Shelly when it starts and logs a line if its "
                 "model has not been proven yet. A device that reports button presses "
                 "needs that ticked in its own settings.")
+
+    @staticmethod
+    def _devices_of(info):
+        """This plugin's devices on the Shelly `info` describes: those carrying
+        its MAC, and those at its address with no MAC learned yet (deep review
+        17-12-2026: a device whose MAC had not been read was not seen, and
+        discovery made it a second time)."""
+        out = []
+        for dev in indigo.devices.iter("self"):
+            mac = normalise_mac(dev.pluginProps.get("mac_address", ""))
+            ip = str(dev.pluginProps.get("ip_address", "") or "").strip()
+            if mac == info["mac"] or (not mac and ip == info["ip"]):
+                out.append(dev)
+        return out
 
     @staticmethod
     def _default_folder():
@@ -1972,18 +2405,26 @@ class Plugin(indigo.PluginBase):
             if isinstance(status.get("emeters"), list):
                 meters = len(status["emeters"])
         relays = min(relays, MAX_CHANNEL + 1)
+        # Deep review 17-12-2026: only the slots with no device yet.
+        have = {self._slot(d) for d in self._devices_of(info)}
         names = []
         for ch in range(relays):
-            names.append(self._create_discovered(
-                device_name_for(model, mac, "relay", ch + 1, relays + meters if meters else relays),
-                "shellyRelay", ip, mac, ch, folder))
+            if ("shellyRelay", ch) not in have:
+                names.append(self._create_discovered(
+                    device_name_for(model, mac, "relay", ch + 1,
+                                    relays + meters if meters else relays),
+                    "shellyRelay", ip, mac, ch, folder))
         for ch in range(meters):
-            names.append(self._create_discovered(
-                device_name_for(model, mac, "meter", ch + 1, meters),
-                "shellyEnergyMeter", ip, mac, ch, folder))
-        return names
+            if ("shellyEnergyMeter", ch) not in have:
+                names.append(self._create_discovered(
+                    device_name_for(model, mac, "meter", ch + 1, meters),
+                    "shellyEnergyMeter", ip, mac, ch, folder))
+        return [n for n in names if n]
 
     def _create_discovered(self, wanted, type_id, ip, mac, ch, folder):
+        # Deep review 17-12-2026: looked at again just before making.
+        if self._address_owner(ip, 0, type_id, ch):
+            return None
         name = self._free_name(wanted)
         props = {"ip_address": ip, "channel": str(ch), "mac_address": mac,
                  "expected_absent": False}
@@ -2106,7 +2547,20 @@ class Plugin(indigo.PluginBase):
             if self.push_enabled:
                 self._ensure_push_locked(dev)
             else:
+                # Deep review 17-12-2026: say once why ticked presses never come.
+                if as_bool(dev.pluginProps.get("report_presses")):
+                    self._say_once(("presses need push", dev.id),
+                                   f"{dev.name}: Report Button Presses is ticked, but Instant "
+                                   f"Updates from Relays is switched off in Plugins -> Shelly "
+                                   f"Gen 1 -> Configure, so no presses can reach Indigo.")
                 self._remove_push_locked(dev)
+
+    def _say_once(self, key, message, level="INFO"):
+        """Log `message` the first time `key` is seen (deep review 17-12-2026)."""
+        if key in self._notes_said:
+            return
+        self._notes_said.add(key)
+        log(message, level=level)
 
     def _identity_confirmed(self, dev, ip):
         """/shelly at this address reports this device's MAC (v1.6.1). A push
@@ -2120,25 +2574,47 @@ class Plugin(indigo.PluginBase):
         except (ValueError, AttributeError):
             return False
 
-    def _remove_push_locked(self, dev):
+    def _remove_push_locked(self, dev, only_this_device=False):
+        """Take the plugin's addresses out of the relay's action slots: every
+        Indigo address there (push switched off), or with `only_this_device`
+        only this device's own, in any relay's slots (the device was deleted).
+
+        Deep review 17-12-2026: only on the right Shelly. It rewrote the slots
+        of whatever now answered at the stored address, which the MAC check
+        exists to prevent, so it now asks /shelly first, as set-up does."""
         ip = dev.pluginProps.get("ip_address", "").strip()
+        if not ip or dev.id in self._wrong_device or not self._identity_confirmed(dev, ip):
+            return
         ch = relay_channel(dev.pluginProps)
-        body = _http_get(f"http://{ip}/settings/actions") if ip else None
+        body = _http_get(f"http://{ip}/settings/actions")
         try:
             actions = json.loads(body or "{}").get("actions", {})
         except (ValueError, AttributeError):
             return
+        if only_this_device:
+            def ours(u):
+                return push_url_dev_id(u) == dev.id
+        else:
+            ours = plugin_push_url
         removed = False
         for name in ALL_PUSH_ACTIONS:
-            slot = next((a for a in actions.get(name, []) if a.get("index", 0) == ch), None)
-            if not slot or not any(plugin_push_url(u) for u in slot.get("urls", [])):
-                continue
-            keep = [u for u in slot.get("urls", []) if not plugin_push_url(u)]
-            if self._clear_slot(dev, ip, name, ch, keep, bool(keep) and slot.get("enabled"),
-                                plugin_push_url):
-                removed = True
+            for slot in actions.get(name, []) or []:
+                if not isinstance(slot, dict):
+                    continue
+                index = slot.get("index", 0)
+                if index != ch and not only_this_device:
+                    continue
+                urls = slot.get("urls", []) or []
+                if not any(ours(u) for u in urls):
+                    continue
+                keep = [u for u in urls if not ours(u)]
+                if self._clear_slot(dev, ip, name, index, keep,
+                                    bool(keep) and slot.get("enabled"), ours):
+                    removed = True
         if removed:
-            log(f"{dev.name}: no longer sends push updates to Indigo")
+            log(f"{dev.name}: its addresses were taken out of the Shelly at {ip}, because the "
+                f"device was deleted" if only_this_device else
+                f"{dev.name}: no longer sends push updates to Indigo")
 
     def _strip_from_other_relays(self, dev, ip, actions, ch):
         """v1.8.0: take this device's push URLs out of the slots of the
@@ -2212,9 +2688,8 @@ class Plugin(indigo.PluginBase):
                 + join_words([f"devId={i}" for i in ids])
         else:
             which = "the old Indigo address"
-        action = "switch-on" if name == "out_on_url" else "switch-off"
         log(f"{dev.name}: the Shelly at {ip} would not let go of an old Indigo address "
-            f"in relay {index + 1}'s {action} action, so the plugin has stopped trying "
+            f"in {action_in_words(name, index)}, so the plugin has stopped trying "
             f"until it restarts. It does no harm, because Indigo ignores it. To clear it, "
             f"open the Shelly's own web page and delete {which} under Actions.",
             level="WARNING")
@@ -2248,9 +2723,28 @@ class Plugin(indigo.PluginBase):
             return
         if dev.id in self._wrong_device:
             return
+        # Deep review 17-12-2026: with nothing listening (the port was taken,
+        # already warned), pointing the Shellys at it would send their calls to
+        # whatever else holds the port, while the log said push was working.
+        if self.push_server is None:
+            self._say_once("push not listening",
+                           "Push set-up skipped: the plugin is not listening for push updates "
+                           f"(see the earlier warning about port {self.push_port}), so the "
+                           "Shellys are left as they are and read every 30 seconds.")
+            return
         ip = dev.pluginProps.get("ip_address", "").strip()
         ch = relay_channel(dev.pluginProps)              # v1.8.0: the slot is the relay's
         if not ip or not self._identity_confirmed(dev, ip):
+            return
+        # Deep review 17-12-2026: a copy of a device (the client's Duplicate)
+        # drives the same relay. Each removed the other's address, taking turns
+        # at every check, so neither is set up until one is put right.
+        owner = self._address_owner(ip, dev.id, "shellyRelay", ch)
+        if owner:
+            self._say_once(("copy", dev.id),
+                           f'{dev.name}: "{owner}" drives the same relay of the Shelly at {ip}, '
+                           f"so push was not set up for either. One of them is probably a copy: "
+                           f"delete it, or give it its own relay or Shelly.", level="WARNING")
             return
         body = _http_get(f"http://{ip}/settings/actions")
         if not body:
@@ -2283,9 +2777,10 @@ class Plugin(indigo.PluginBase):
         if not slot.get("enabled") and foreign:
             if (dev.id, name) not in self._slot_warned:
                 self._slot_warned.add((dev.id, name))
-                log(f"{dev.name}: its {name} action is switched off and holds other "
-                    f"addresses, so push was not added there. Clear or enable it in the "
-                    f"Shelly's own settings to use push.", level="WARNING")
+                log(f"{dev.name}: {action_in_words(name, ch)} on the Shelly is switched off "
+                    f"and holds other addresses, so Indigo's was not added there. Clear or "
+                    f"switch on that action in the Shelly's own settings to use it.",
+                    level="WARNING")
             return False
         urls = merge_action_urls(current, want)
         if urls is None and slot.get("enabled"):
@@ -2293,7 +2788,7 @@ class Plugin(indigo.PluginBase):
         urls = urls if urls is not None else current
         dropped = [u for u in foreign if u not in urls]
         if dropped:
-            log(f"{dev.name}: its {name} action was full, so {join_urls(dropped)} "
+            log(f"{dev.name}: {action_in_words(name, ch)} was full, so {join_urls(dropped)} "
                 f"was removed to make room for Indigo's", level="WARNING")
         resp = _http_get(f"http://{ip}/settings/actions?"
                          + action_query(name, urls, index=ch))
@@ -2301,8 +2796,14 @@ class Plugin(indigo.PluginBase):
         # that it answered: a query the device misread was accepted and
         # changed nothing (found live while building this).
         if want not in saved_action_urls(resp, name, ch):
-            log(f"{dev.name}: could not set its {name} push address", level="WARNING")
+            # Deep review 17-12-2026: once per slot until it works, in words.
+            if (dev.id, "set", name) not in self._slot_warned:
+                self._slot_warned.add((dev.id, "set", name))
+                log(f"{dev.name}: could not set {action_in_words(name, ch)} on the Shelly at "
+                    f"{ip} to tell Indigo, so changes there reach Indigo only when the relay "
+                    f"is read, every 30 seconds.", level="WARNING")
             return False
+        self._slot_warned.discard((dev.id, "set", name))
         return True
 
     def _ensure_press_slots(self, dev, ip, ch, actions):
@@ -2311,11 +2812,13 @@ class Plugin(indigo.PluginBase):
         not. Only the slots this Shelly has are touched (a Plug has none)."""
         report = as_bool(dev.pluginProps.get("report_presses"))
         changed = False
+        slots_found = 0
         for name, kind in PRESS_ACTIONS.items():
             slot = next((a for a in actions.get(name, []) or []
                          if isinstance(a, dict) and a.get("index", 0) == ch), None)
             if slot is None:
                 continue
+            slots_found += 1
             if report:
                 if self._push_slot(dev, ip, ch, name, slot, self._push_url(dev, kind)):
                     changed = True
@@ -2328,19 +2831,32 @@ class Plugin(indigo.PluginBase):
                                  lambda u: is_press_url_of(u, dev.id))
         if changed:
             log(f"{dev.name}: now reports button presses to Indigo")
+        if report and not slots_found:
+            # Deep review 17-12-2026: say once why ticked presses never come.
+            self._say_once(("no press slots", dev.id),
+                           f"{dev.name}: Report Button Presses is ticked, but the Shelly at {ip} "
+                           f"has no button-press actions for relay {ch + 1} (a Shelly Plug has "
+                           f"none), so no presses can be reported.")
 
     def _start_push_server(self):
         plugin = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
+            # Deep review 17-12-2026: a client that connects and says nothing is
+            # dropped after this long, instead of holding a thread for ever.
+            timeout = PUSH_CLIENT_TIMEOUT
+
             def do_GET(self):
                 try:
                     code = plugin._handle_push(self.path, self.client_address[0])
                 except Exception as exc:
                     plugin.logger.debug(f"push handler: {exc}")
                     code = 500
-                self.send_response(code)
-                self.end_headers()
+                try:
+                    self.send_response(code)
+                    self.end_headers()
+                except OSError as exc:            # the caller hung up first
+                    plugin.logger.debug(f"push reply not delivered: {exc}")
 
             def log_message(self, fmt, *args):
                 pass
@@ -2349,36 +2865,83 @@ class Plugin(indigo.PluginBase):
             daemon_threads = True
             allow_reuse_address = True
 
+            def handle_error(self, request, client_address):
+                # Deep review 17-12-2026: socketserver's own handle_error prints a
+                # full traceback to the plugin host's stderr for every connection
+                # a client drops. One throttled debug line instead.
+                plugin._listener_error(client_address)
+
         try:
-            self.push_server = Server(("", self.push_port), Handler)
-            threading.Thread(target=self.push_server.serve_forever, daemon=True).start()
-            self.logger.debug(f"push listener on port {self.push_port}")
+            server = Server(("", self.push_port), Handler)
         except OSError as exc:
             self.push_server = None
             log(f"Could not listen for push updates on port {self.push_port} ({exc}). "
-                f"Devices are polled every 30 seconds meanwhile; choose another port in "
+                f"Devices are read every 30 seconds meanwhile; choose another port in "
                 f"Plugins -> Shelly Gen 1 -> Configure.", level="WARNING")
+            return
+        # Deep review 17-12-2026: kept only once it is listening.
+        self.push_server = server
+        self._notes_said.discard("push not listening")
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.logger.debug(f"push listener on port {self.push_port}")
+
+    def _listener_error(self, client_address):
+        """One debug line a minute for connections that end badly."""
+        exc = _sys.exc_info()[1]
+        now = time.time()
+        with self._state_lock:
+            if now - self._listener_errors["at"] < 60:
+                self._listener_errors["quiet"] += 1
+                return
+            quiet = self._listener_errors["quiet"]
+            self._listener_errors.update(at=now, quiet=0)
+        who = client_address[0] if client_address else "a client"
+        more = f" ({quiet} more since the last note)" if quiet else ""
+        self.logger.debug(f"push listener: a connection from {who} ended badly "
+                          f"({type(exc).__name__ if exc else 'unknown'}){more}")
 
     def _handle_push(self, path, sender):
-        """One push from a device. The sender must be the device it names."""
+        """One push from a device. The sender must be the device it names.
+
+        Deep review 17-12-2026: a push that is turned away is said once (at
+        INFO) for each device and reason, not only at debug, so a device whose
+        updates have quietly stopped can be seen. A push that is taken clears
+        those notes, so the next refusal is said again."""
         parts = urllib.parse.urlparse(path)
         if parts.path != PUSH_PATH:
             return 404
         query = urllib.parse.parse_qs(parts.query)
         try:
             dev_id = int(query.get("devId", ["0"])[0])
+        except ValueError:
+            return 404
+        try:
             dev = indigo.devices[dev_id]
-        except (ValueError, KeyError):
+        except KeyError:
+            self._refused_push(("gone", dev_id, sender),
+                               f"The Shelly at {sender} is still telling Indigo about device "
+                               f"{dev_id}, which no longer exists, so it is ignored. Remove that "
+                               f"address under Actions on the Shelly's own web page.")
             return 404
         if dev.pluginId != PLUGIN_ID or dev.deviceTypeId != "shellyRelay":
             return 404
-        if not dev.enabled or dev.id in self._wrong_device:
+        if not dev.enabled:
+            self._refused_push(("off", dev.id), f"{dev.name}: an update from its Shelly was "
+                               f"ignored, because the device is switched off in Indigo.")
             return 409                                # v1.6.1
-        if dev.pluginProps.get("ip_address", "").strip() != sender:
-            self.logger.debug(f"push for {dev.name} from {sender} ignored (not its address)")
+        if dev.id in self._wrong_device:
+            self._refused_push(("wrong", dev.id), f"{dev.name}: an update from the Shelly at "
+                               f"{sender} was ignored, because it is not this device's Shelly.")
+            return 409
+        own_ip = dev.pluginProps.get("ip_address", "").strip()
+        if own_ip != sender:
+            self._refused_push(("sender", dev.id), f"{dev.name}: an update came from {sender}, "
+                               f"not its own address {own_ip}, so it was ignored. If the Shelly "
+                               f"has a new address, open the device and enter it.")
             return 409
         turn = query.get("ev", [""])[0]
         if turn not in ("on", "off") and turn not in PRESS_KINDS:
+            self.logger.debug(f"push for {dev.name} with an unknown event ignored")
             return 400
         # v1.8.0: a push names its relay (none means relay 0, the 1.6 form). One
         # from a slot this device no longer drives is not about this device.
@@ -2387,9 +2950,13 @@ class Plugin(indigo.PluginBase):
         except ValueError:
             return 400
         if ch != relay_channel(dev.pluginProps):
+            self._refused_push(("relay", dev.id), f"{dev.name}: an update for relay {ch + 1} "
+                               f"of its Shelly was ignored, because this device drives relay "
+                               f"{relay_channel(dev.pluginProps) + 1}.")
             return 409
         if turn in PRESS_KINDS:
             return self._handle_press(dev, turn)
+        self._push_taken(dev.id)
         is_on = turn == "on"
         self._push_at[dev.id] = time.time()
         if bool(dev.states.get("onOffState")) != is_on:
@@ -2402,16 +2969,36 @@ class Plugin(indigo.PluginBase):
         threading.Thread(target=self._safe_update, args=(dev.id,), daemon=True).start()
         return 200
 
+    def _refused_push(self, key, message):
+        self._say_once(("push refused",) + tuple(key), message)
+
+    def _push_taken(self, dev_id):
+        for key in [k for k in self._notes_said
+                    if isinstance(k, tuple) and k[:1] == ("push refused",)
+                    and len(k) > 2 and k[2] == dev_id]:
+            self._notes_said.discard(key)
+
     def _handle_press(self, dev, kind):
         """v1.9.0: a press reported by the Shelly's input. Only a device that asked
         for press reports takes one. The states are written first, so a trigger's
         actions can read them; the trigger itself runs off the listener's thread."""
         if not as_bool(dev.pluginProps.get("report_presses")):
+            self._refused_push(("presses", dev.id), f"{dev.name}: a button press from its "
+                               f"Shelly was ignored, because Report Button Presses is not "
+                               f"ticked on the device.")
             return 409
+        self._push_taken(dev.id)
         words = PRESS_KINDS[kind]
+        # Deep review 17-12-2026: pressCount moves on every press, so two of the
+        # same kind within one second still change a state.
+        try:
+            count = int(dev.states.get("pressCount") or 0) + 1
+        except (TypeError, ValueError):
+            count = 1
         dev.updateStatesOnServer([
             {"key": "lastPress", "value": words},
             {"key": "lastPressAt", "value": datetime.now().strftime("%d-%m-%Y %H:%M:%S")},
+            {"key": "pressCount", "value": count},
         ], clearErrorState=False)
         self._log_activity(f'"{dev.name}" had {words}')
         dev_id = dev.id
