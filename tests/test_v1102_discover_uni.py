@@ -14,7 +14,7 @@ import pytest
 from test_sql_logger_churn import MOD
 from test_v153_fixes import _Log
 from test_v160_features import RelayDev
-from test_v190_basics import _discovery, _found
+from test_v190_basics import EM_STATUS, _discovery, _found
 
 UNI_IP, UNI_MAC = "192.168.1.25", "AABBCC00AA01"
 UNI_RELAYS = {UNI_IP: {"relays": [{"ison": False}, {"ison": False}], "adcs": [{"voltage": 14.1}]}}
@@ -56,6 +56,18 @@ def test_a_uni_with_a_relay_device_gets_its_other_relay(monkeypatch, logged):
                             [_found(UNI_IP, "SHUNI-1", UNI_MAC)], UNI_RELAYS)
     p._discover(["192.168.1"], add=True)
     assert [(c["deviceTypeId"], c["props"]["channel"]) for c in created] == [("shellyRelay", "1")]
+
+
+def test_an_em_known_by_one_meter_device_gets_the_rest(monkeypatch, logged):
+    """Audit of 1.10.2: a meter device counts as one Discover makes, so an EM
+    known only by one channel still gets its relay and its other channel."""
+    meter = RelayDev(1, "Mains", type_id="shellyEnergyMeter", ip="192.168.1.33",
+                     props={"mac_address": "AABBCC00E001", "channel": "0"})
+    p, created = _discovery(monkeypatch, [meter], [_found("192.168.1.33", "SHEM", "AABBCC00E001")],
+                            {"192.168.1.33": EM_STATUS})
+    p._discover(["192.168.1"], add=True)
+    assert [(c["deviceTypeId"], c["props"]["channel"]) for c in created] == [
+        ("shellyRelay", "0"), ("shellyEnergyMeter", "1")]
 
 
 def test_a_new_uni_with_no_device_still_gets_its_relays(monkeypatch, logged):
