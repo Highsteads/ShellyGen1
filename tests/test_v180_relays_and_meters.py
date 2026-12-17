@@ -589,8 +589,12 @@ def test_the_voltage_input_reads_as_before(monkeypatch):
     p._fetch_status = lambda d, **_k: copy.deepcopy(UNI_STATUS)
     dev = FakeDev()
     p._update_adc(dev)
-    assert [[k["key"] for k in b] for b in dev.batches] == [["onOffState", "voltage", "lastUpdate"]]
+    # 1.10.0: the UNI's two inputs (in this house's own reading) join the same
+    # single write; nothing else changes.
+    assert [[k["key"] for k in b] for b in dev.batches] == [
+        ["onOffState", "voltage", "lastUpdate", "input1", "input2"]]
     assert dev.batches[0][1]["value"] == 12.24
+    assert dev.batches[0][3]["value"] is False and dev.batches[0][4]["value"] is False
 
 
 # ── review of 1.8.0: clearing a slot is proved, and written once ─────────────

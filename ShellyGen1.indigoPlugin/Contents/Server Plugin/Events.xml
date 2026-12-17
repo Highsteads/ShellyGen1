@@ -51,4 +51,59 @@
 		</ConfigUI>
 	</Event>
 
+	<!-- 1.10.0. Built from Shelly's Gen 1 documents. Read at each check (every
+	     30 seconds, or when a relay calls in), so a press shorter than that can
+	     be missed: use Button Pressed for presses. -->
+	<Event id="inputChanged">
+		<Name>Input Changed</Name>
+		<ConfigUI>
+			<Field id="deviceId" type="menu" defaultValue="any">
+				<Label>Device:</Label>
+				<List class="self" filter="" method="getShellyDevices"/>
+			</Field>
+			<Field id="input" type="menu" defaultValue="any">
+				<Label>Input:</Label>
+				<List>
+					<Option value="any">Any input</Option>
+					<Option value="input">The relay's own input</Option>
+					<Option value="input1">UNI input 1</Option>
+					<Option value="input2">UNI input 2</Option>
+					<Option value="externalSwitch">The add-on's switch input</Option>
+				</List>
+			</Field>
+			<Field id="change" type="menu" defaultValue="any">
+				<Label>Change:</Label>
+				<List>
+					<Option value="any">Turns on or off</Option>
+					<Option value="on">Turns on</Option>
+					<Option value="off">Turns off</Option>
+				</List>
+			</Field>
+		</ConfigUI>
+	</Event>
+
+	<!-- 1.10.0. Fires when the Shelly's own running time goes back, which means it
+	     has restarted (a power cut, a firmware update). Never on the first check
+	     after the plugin starts. -->
+	<Event id="shellyRestarted">
+		<Name>Shelly Restarted</Name>
+		<ConfigUI>
+			<Field id="deviceId" type="menu" defaultValue="any">
+				<Label>Device:</Label>
+				<List class="self" filter="" method="getShellyDevices"/>
+			</Field>
+		</ConfigUI>
+	</Event>
+
+	<!-- 1.10.0. Fires once for each new firmware version the Shelly says is waiting. -->
+	<Event id="firmwareAvailable">
+		<Name>Firmware Update Available</Name>
+		<ConfigUI>
+			<Field id="deviceId" type="menu" defaultValue="any">
+				<Label>Device:</Label>
+				<List class="self" filter="" method="getShellyDevices"/>
+			</Field>
+		</ConfigUI>
+	</Event>
+
 </Events>

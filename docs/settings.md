@@ -20,7 +20,7 @@ Open these with **Plugins → Shelly Gen 1 → Configure**. They apply to every 
 
 ### Keeping the server address in one file
 
-If you run several of my plugins, you can keep the Indigo server's address in one shared file instead of typing it into each plugin. The file is called `IndigoSecrets.py` and lives in `/Library/Application Support/Perceptive Automation/`. If you do not have the file yet, make it with a text editor and put in the line `INDIGO_SERVER_IP = "192.168.1.5"`, with your own address. A blank example of the Shelly login lines, `IndigoSecrets_example.py`, is on the [GitHub page](https://github.com/Highsteads/ShellyGen1/blob/main/IndigoSecrets_example.py) beside the plugin, not inside it.
+If you run several of my plugins, you can keep the Indigo server's address in one shared file instead of typing it into each plugin. The file is called `IndigoSecrets.py` and lives in `/Library/Application Support/Perceptive Automation/`. If you do not have the file yet, make it with a text editor and put in the line `INDIGO_SERVER_IP = "192.168.1.5"`, with your own address. A blank example of every line this plugin reads, `IndigoSecrets_example.py`, is on the [GitHub page](https://github.com/Highsteads/ShellyGen1/blob/main/IndigoSecrets_example.py) beside the plugin, not inside it.
 
 When the file has the address, it is used, whatever the Configure box says.
 

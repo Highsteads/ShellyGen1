@@ -9,7 +9,7 @@ nav_order: 5
 
 A Shelly relay answers Indigo's standard **Turn On**, **Turn Off** and **Toggle**, wherever you use them — a control page, a schedule, a trigger or an action group. **Send Status Request** asks the Shelly for its state there and then, rather than waiting for the next check.
 
-If the plugin cannot reach the Shelly, the command is tried once more, and if that fails too, the Event Log says the command was not delivered.
+A command is sent once and never repeated. If the Shelly's reply goes missing, the relay may have switched anyway, and sending it again could toggle it back. So the Event Log says the reply went missing, and the plugin reads the relay to show what really happened.
 
 ## Pulse Relay
 
@@ -48,3 +48,26 @@ For example, a double press of a button wired to a Shelly 2.5 could switch a who
 This trigger runs when a relay reports overpower or overtemperature, going from clear to set. It does not run again while the flag stays set, and it does not run for a flag that was already set when the plugin started. The Event Log says in words which it was, and the relay's **Overpower** and **Overtemperature** states say too.
 
 Create it with type **Shelly Gen 1 → Overpower or Overtemperature**, and choose a relay or **Any Relay**.
+
+## Input Changed
+
+New in 1.10.0, and **Built from the documents, not yet proven**. This trigger runs when a Shelly input goes on or off: a relay's own input, either of a UNI's two inputs, or the low-power switch add-on. Choose a device or **Any Shelly Device**, which input, and whether it should run when the input turns on, turns off, or either.
+
+The plugin sees an input at each check, every 30 seconds or when a relay calls in, so a quick press can come and go between two checks. For presses, use **Button Pressed**. It never runs on the first check after the plugin starts, because there is nothing to compare with.
+
+## Shelly Restarted
+
+New in 1.10.0, and **Built from the documents, not yet proven**. This trigger runs when a Shelly's own running time goes back, which means it has restarted: a power cut, a firmware update, or someone pulling the plug. Choose a device or **Any Shelly Device**. It never runs on the first check after the plugin starts. The Event Log says so in an ordinary line, never a warning, so a Shelly that is often unpowered, like one in a car, does not fill the log.
+
+## Firmware Update Available
+
+New in 1.10.0, and **Built from the documents, not yet proven**. This trigger runs once for each new firmware version a Shelly says is waiting. Choose a device or **Any Shelly Device**.
+
+## Update Shelly Firmware and Restart Shelly
+
+New in 1.10.0, and **Built from the documents, not yet proven**. Two device actions, under **Device Actions**:
+
+- **Update Shelly Firmware** asks the Shelly to fetch and install the newest firmware from Shelly, then restart. It is off the network for a minute or two. Gen 1 Shellys stopped getting new firmware at version 1.14.0, so most will already be up to date.
+- **Restart Shelly** asks it to restart. Its relays then go back to their power-on setting.
+
+Before sending either, the plugin checks that the device is switched on in Indigo and that the Shelly at its address has the device's own MAC address, so it never restarts the wrong Shelly. Each is sent once. If no reply comes back, the Shelly may already be updating or restarting, and a second request could interrupt it, so the plugin does not send it again. It says so in the log and reads the Shelly again a little later. The first time either is used, the log asks you to report how it went.

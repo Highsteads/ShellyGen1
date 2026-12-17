@@ -67,6 +67,72 @@
 				<TriggerLabel>Overtemperature</TriggerLabel>
 				<ControlPageLabel>Overtemperature</ControlPageLabel>
 			</State>
+			<!-- 1.10.0: read from /status; see the plugin's guide for what is proven -->
+			<State id="input">
+				<ValueType>Boolean</ValueType>
+				<TriggerLabel>Input</TriggerLabel>
+				<ControlPageLabel>Input</ControlPageLabel>
+			</State>
+			<State id="externalSwitch">
+				<ValueType>Boolean</ValueType>
+				<TriggerLabel>Add-on Switch Input</TriggerLabel>
+				<ControlPageLabel>Add-on Switch</ControlPageLabel>
+			</State>
+			<State id="wifiRssi">
+				<ValueType>Integer</ValueType>
+				<TriggerLabel>Wi-Fi Signal (dBm)</TriggerLabel>
+				<ControlPageLabel>Wi-Fi dBm</ControlPageLabel>
+			</State>
+			<State id="wifiSignal">
+				<ValueType>String</ValueType>
+				<TriggerLabel>Wi-Fi Signal Strength</TriggerLabel>
+				<ControlPageLabel>Wi-Fi Signal</ControlPageLabel>
+			</State>
+			<State id="uptime">
+				<ValueType>Integer</ValueType>
+				<TriggerLabel>Running For (seconds)</TriggerLabel>
+				<ControlPageLabel>Running For</ControlPageLabel>
+			</State>
+			<State id="temperature">
+				<ValueType>Number</ValueType>
+				<TriggerLabel>Shelly Temperature</TriggerLabel>
+				<ControlPageLabel>Temperature</ControlPageLabel>
+			</State>
+			<State id="firmwareVersion">
+				<ValueType>String</ValueType>
+				<TriggerLabel>Firmware Version</TriggerLabel>
+				<ControlPageLabel>Firmware</ControlPageLabel>
+			</State>
+			<State id="firmwareUpdateAvailable">
+				<ValueType>Boolean</ValueType>
+				<TriggerLabel>Firmware Update Waiting</TriggerLabel>
+				<ControlPageLabel>Update Waiting</ControlPageLabel>
+			</State>
+			<State id="firmwareNewVersion">
+				<ValueType>String</ValueType>
+				<TriggerLabel>Firmware Version Waiting</TriggerLabel>
+				<ControlPageLabel>New Firmware</ControlPageLabel>
+			</State>
+			<State id="probeTemperature1">
+				<ValueType>Number</ValueType>
+				<TriggerLabel>Probe 1 Temperature</TriggerLabel>
+				<ControlPageLabel>Probe 1</ControlPageLabel>
+			</State>
+			<State id="probeTemperature2">
+				<ValueType>Number</ValueType>
+				<TriggerLabel>Probe 2 Temperature</TriggerLabel>
+				<ControlPageLabel>Probe 2</ControlPageLabel>
+			</State>
+			<State id="probeTemperature3">
+				<ValueType>Number</ValueType>
+				<TriggerLabel>Probe 3 Temperature</TriggerLabel>
+				<ControlPageLabel>Probe 3</ControlPageLabel>
+			</State>
+			<State id="probeHumidity">
+				<ValueType>Number</ValueType>
+				<TriggerLabel>Probe Humidity</TriggerLabel>
+				<ControlPageLabel>Humidity</ControlPageLabel>
+			</State>
 		</States>
 	</Device>
 
@@ -97,6 +163,82 @@
 				<ValueType>String</ValueType>
 				<TriggerLabel>Last Update Time</TriggerLabel>
 				<ControlPageLabel>Last Update</ControlPageLabel>
+			</State>
+			<!-- 1.10.0: read from /status; see the plugin's guide for what is proven -->
+			<State id="input1">
+				<ValueType>Boolean</ValueType>
+				<TriggerLabel>Input 1</TriggerLabel>
+				<ControlPageLabel>Input 1</ControlPageLabel>
+			</State>
+			<State id="input2">
+				<ValueType>Boolean</ValueType>
+				<TriggerLabel>Input 2</TriggerLabel>
+				<ControlPageLabel>Input 2</ControlPageLabel>
+			</State>
+			<State id="wifiRssi">
+				<ValueType>Integer</ValueType>
+				<TriggerLabel>Wi-Fi Signal (dBm)</TriggerLabel>
+				<ControlPageLabel>Wi-Fi dBm</ControlPageLabel>
+			</State>
+			<State id="wifiSignal">
+				<ValueType>String</ValueType>
+				<TriggerLabel>Wi-Fi Signal Strength</TriggerLabel>
+				<ControlPageLabel>Wi-Fi Signal</ControlPageLabel>
+			</State>
+			<State id="uptime">
+				<ValueType>Integer</ValueType>
+				<TriggerLabel>Running For (seconds)</TriggerLabel>
+				<ControlPageLabel>Running For</ControlPageLabel>
+			</State>
+			<State id="temperature">
+				<ValueType>Number</ValueType>
+				<TriggerLabel>Shelly Temperature</TriggerLabel>
+				<ControlPageLabel>Temperature</ControlPageLabel>
+			</State>
+			<State id="firmwareVersion">
+				<ValueType>String</ValueType>
+				<TriggerLabel>Firmware Version</TriggerLabel>
+				<ControlPageLabel>Firmware</ControlPageLabel>
+			</State>
+			<State id="firmwareUpdateAvailable">
+				<ValueType>Boolean</ValueType>
+				<TriggerLabel>Firmware Update Waiting</TriggerLabel>
+				<ControlPageLabel>Update Waiting</ControlPageLabel>
+			</State>
+			<State id="firmwareNewVersion">
+				<ValueType>String</ValueType>
+				<TriggerLabel>Firmware Version Waiting</TriggerLabel>
+				<ControlPageLabel>New Firmware</ControlPageLabel>
+			</State>
+			<State id="probeTemperature1">
+				<ValueType>Number</ValueType>
+				<TriggerLabel>Probe 1 Temperature</TriggerLabel>
+				<ControlPageLabel>Probe 1</ControlPageLabel>
+			</State>
+			<State id="probeTemperature2">
+				<ValueType>Number</ValueType>
+				<TriggerLabel>Probe 2 Temperature</TriggerLabel>
+				<ControlPageLabel>Probe 2</ControlPageLabel>
+			</State>
+			<State id="probeTemperature3">
+				<ValueType>Number</ValueType>
+				<TriggerLabel>Probe 3 Temperature</TriggerLabel>
+				<ControlPageLabel>Probe 3</ControlPageLabel>
+			</State>
+			<State id="probeTemperature4">
+				<ValueType>Number</ValueType>
+				<TriggerLabel>Probe 4 Temperature</TriggerLabel>
+				<ControlPageLabel>Probe 4</ControlPageLabel>
+			</State>
+			<State id="probeTemperature5">
+				<ValueType>Number</ValueType>
+				<TriggerLabel>Probe 5 Temperature</TriggerLabel>
+				<ControlPageLabel>Probe 5</ControlPageLabel>
+			</State>
+			<State id="probeHumidity">
+				<ValueType>Number</ValueType>
+				<TriggerLabel>Probe Humidity</TriggerLabel>
+				<ControlPageLabel>Humidity</ControlPageLabel>
 			</State>
 		</States>
 	</Device>

@@ -988,7 +988,9 @@ def test_the_bundle_holds_no_secrets_example_and_the_root_one_is_blank():
     names = {}
     exec(compile(text, "IndigoSecrets_example.py", "exec"), names)
     keys = {k for k in names if k.isupper()}
-    assert keys == {"SHELLY_GEN1_USERNAME", "SHELLY_GEN1_PASSWORD"}
+    # 1.10.0: the two optional address keys the plugin also reads.
+    assert keys == {"SHELLY_GEN1_USERNAME", "SHELLY_GEN1_PASSWORD", "INDIGO_SERVER_IP",
+                    "SHELLY_DISCOVERY_SUBNETS"}
     assert all(names[k] == "" for k in keys)
 
 

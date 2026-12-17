@@ -50,6 +50,7 @@ class FakeDev:
         self.sharedProps = dict(shared or {})
         self.shared_writes = 0
         self.errorState = ""
+        self.states = {}
         self.batches = []
         self.singles = []
 
@@ -75,13 +76,18 @@ def plugin():
     p.logger = MagicMock()
     p.debug = False
     p._fail_state = {}
+    p._uptime = {}
+    p._inputs_seen = set()
     return p
 
 
 def test_the_merge_keeps_the_user_and_never_narrows_star():
-    assert MOD.merge_sql_logger_ignore("") == "lastUpdate"
-    assert MOD.merge_sql_logger_ignore("onOffState") == "onOffState, lastUpdate"
-    assert MOD.merge_sql_logger_ignore("LASTUPDATE") is None
+    # 1.10.0: uptime and the Wi-Fi signal move at every reading too.
+    assert MOD.merge_sql_logger_ignore("") == "lastUpdate, uptime, wifiRssi"
+    assert MOD.merge_sql_logger_ignore("onOffState") == "onOffState, lastUpdate, uptime, wifiRssi"
+    assert MOD.merge_sql_logger_ignore("LASTUPDATE, Uptime, wifirssi") is None
+    assert MOD.merge_sql_logger_ignore("lastUpdate") == "lastUpdate, uptime, wifiRssi", \
+        "a device from 1.9 gets the two new ones added once"
     assert MOD.merge_sql_logger_ignore("*") is None
 
 
@@ -103,7 +109,7 @@ def test_start_comm_adds_last_update_once():
     dev = FakeDev()
     p.deviceStartComm(dev)
     p.deviceStartComm(dev)
-    assert dev.sharedProps["sqlLoggerIgnoreStates"] == "lastUpdate"
+    assert dev.sharedProps["sqlLoggerIgnoreStates"] == "lastUpdate, uptime, wifiRssi"
     assert dev.shared_writes == 1
 
 

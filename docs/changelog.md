@@ -7,6 +7,32 @@ nav_order: 9
 
 The newest version is at the top.
 
+## 1.10.0
+
+New, read from the check the plugin already makes every 30 seconds, so nothing extra is asked of your Shellys. All of it was built from Shelly's own documents and is **not yet proven** on real hardware; see [Your devices](devices.md).
+
+- **Inputs as states.** A relay shows whether its input is on or off, a UNI shows both of its inputs, and relay 1 shows the low-power switch add-on. A new **Input Changed** trigger runs when one turns on or off.
+- **Wi-Fi signal**, in dBm and in words: good, fair or weak.
+- **How long the Shelly has been running**, and a new **Shelly Restarted** trigger for when that goes back. It never runs on the first check after the plugin starts, and the log line is an ordinary note, never a warning.
+- **The Shelly's own temperature** on a model that measures it.
+- **Firmware**: the version running, whether a newer one is waiting, and a new **Firmware Update Available** trigger that runs once for each new version.
+- **Update Shelly Firmware** and **Restart Shelly** actions. Each checks the Shelly's MAC address first and is sent once, never again after a lost reply.
+- **Add-on and UNI probes**: up to three temperature probes on a relay, five on a UNI, and a humidity probe. A probe with no reading shows blank.
+- On a Shelly with several relays, only relay 1's device carries what the Shelly says about itself, so one restart is one event.
+
+Changed after a full review of the plugin:
+
+- **Commands are sent once.** A switch, toggle or pulse whose reply goes missing is never sent again, because the Shelly may already have acted and a second toggle would undo it, or a garage door would move twice. The log says the reply went missing and the plugin reads the relay to show what really happened. Pulse Relay is not sent to a device switched off in Indigo.
+- **One Shelly that has stopped answering no longer holds up the others.** The plugin checks up to four Shellys at a time, and still says only once when one goes and once when it comes back.
+- **A reply cut off part way, or one the plugin cannot use**, counts as a failed check, and three in a row show **bad reply** with one line saying what was wrong, instead of a warning every 30 seconds.
+- **Report Button Presses takes effect as soon as you save** the device, and the new **Presses Counted** state goes up with every press. Deleting a relay device takes its addresses out of the Shelly.
+- **The plugin talks to each Shelly directly**, never through a proxy set on the Mac, and does not follow a Shelly that tries to send it elsewhere, so the login can only go to the Shelly itself. Saving **Configure** makes the plugin ask each Shelly again whether it has a login.
+- **Discover** makes only the devices that are missing, runs one search at a time, takes subnets typed as `192.168.1.x`, and searches your own subnets as well as any you add.
+- **The listener for instant updates** drops a connection that sends nothing, and no longer prints error dumps.
+- **An EM total that steps back** carries on from the last total instead of counting it twice.
+- **A mistake in IndigoSecrets.py** gets one line in the log, with its line number, and the plugin carries on with its Configure settings.
+- **The example IndigoSecrets file** now sits beside the plugin on GitHub rather than inside it, and lists every key the plugin reads.
+
 ## 1.9.0 — 10 December 2026
 
 - **A password for protected Shellys.** A Gen 1 Shelly can have a login set. Put it in `IndigoSecrets.py` (`SHELLY_GEN1_USERNAME` and `SHELLY_GEN1_PASSWORD`, separate from Shelly Direct's keys) or in **Configure**, and the plugin signs in with it, but only to a Shelly whose `/shelly` page says it has a login, or that has answered 401. It never sends it to the open `/shelly` page, nor to a Shelly that says it has none, so a scan cannot hand it to a stranger. A Shelly that refuses the login gets one plain line in the Event Log saying so, instead of looking switched off.

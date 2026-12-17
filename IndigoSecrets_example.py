@@ -18,3 +18,12 @@
 # Shelly. A blank user name means "admin", the Shelly's own default.
 SHELLY_GEN1_USERNAME = ""
 SHELLY_GEN1_PASSWORD = ""
+
+# The address your Shellys use to reach this Mac, for instant updates (the
+# fallback is the IP address in Plugins -> Shelly Gen 1 -> Configure).
+INDIGO_SERVER_IP = ""
+
+# Extra subnets for Discover to search, as whole private /24 subnets separated by
+# commas, for example "192.168.1.0/24, 192.168.4.0/24". Discover also searches
+# this Mac's subnet and those of the Shellys you already have.
+SHELLY_DISCOVERY_SUBNETS = ""

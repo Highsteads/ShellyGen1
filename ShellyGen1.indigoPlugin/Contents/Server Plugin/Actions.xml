@@ -16,4 +16,26 @@
 		</ConfigUI>
 	</Action>
 
+	<!-- 1.10.0. Built from Shelly's Gen 1 documents, not yet proven on a real Shelly.
+	     Sent once, after checking the Shelly's MAC; never sent again after a lost reply. -->
+	<Action id="updateShellyFirmware" deviceFilter="self" uiPath="DeviceActions">
+		<Name>Update Shelly Firmware</Name>
+		<CallbackMethod>updateShellyFirmware</CallbackMethod>
+		<ConfigUI>
+			<Field id="hlp" type="label" fontSize="mini">
+				<Label>Asks the Shelly to fetch and install the newest firmware from Shelly, then restart. It is off the network for a minute or two. Built from Shelly's documents, not yet proven on a real Shelly.</Label>
+			</Field>
+		</ConfigUI>
+	</Action>
+
+	<Action id="restartShelly" deviceFilter="self" uiPath="DeviceActions">
+		<Name>Restart Shelly</Name>
+		<CallbackMethod>restartShelly</CallbackMethod>
+		<ConfigUI>
+			<Field id="hlp" type="label" fontSize="mini">
+				<Label>Asks the Shelly to restart. Its relays go back to their power-on setting. Built from Shelly's documents, not yet proven on a real Shelly.</Label>
+			</Field>
+		</ConfigUI>
+	</Action>
+
 </Actions>

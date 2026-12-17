@@ -21,6 +21,7 @@ This plugin lets [Indigo](https://www.indigodomo.com) control the Shelly devices
 - **Warns of overpower and overtemperature** with a trigger, a line in the log, and two states on the relay.
 - **Finds your Shellys for you.** **Plugins → Shelly Gen 1 → Discover Gen 1 Shellys** scans your network, says what it found, and can make the devices.
 - **Works with a Shelly that has a password.** Put the login in `IndigoSecrets.py` or in Configure, and the plugin signs in with it, but only to a Shelly that says it has a login.
+- **Shows what each Shelly says about itself** — its inputs as on/off states, Wi-Fi signal, how long it has been running, its own temperature, its firmware and whether a newer one is waiting, and up to three add-on temperature probes (five on a UNI) — with **Input Changed**, **Shelly Restarted** and **Firmware Update Available** triggers, and **Update Shelly Firmware** and **Restart Shelly** actions.
 - **Pulses a relay** on for the number of seconds you choose and off again, which is what most garage door openers need. The Shelly does the timing, so it switches off on time even if Indigo is busy.
 - **Reads the voltage on a Shelly UNI** every 30 seconds, with the date and time of the reading. I use it to watch the car's 12 volt battery.
 - **Knows each Shelly by the number it was made with,** so if your router gives a Shelly a new address the plugin finds it again, and it never switches the wrong one.
@@ -34,7 +35,7 @@ This plugin lets [Indigo](https://www.indigodomo.com) control the Shelly devices
 | **Shelly UNI ADC (Gen 1)** | The voltage input on a Shelly UNI |
 | **Shelly EM / 3EM Meter Channel (Gen 1)** | One measuring channel of a Shelly EM (two) or 3EM (three) |
 
-I only own a Shelly 1 and a Shelly UNI, and have switched only the UNI's first relay from Indigo, so everything else was built from Shelly's own documents and has not been proven on the real thing yet. That includes button presses, the overpower and overtemperature flags, discovery and the password, none of which I have run against real hardware. When you add one, the plugin writes a line in the Event Log saying so, and I would be grateful to hear on the Indigo forum or here on GitHub whether it works, so I can mark it as proven.
+I only own a Shelly 1 and a Shelly UNI, and have switched only the UNI's first relay from Indigo, so everything else was built from Shelly's own documents and has not been proven on the real thing yet. That includes button presses, the overpower and overtemperature flags, discovery, the password, and everything new in 1.10.0 (inputs, Wi-Fi, running time, temperature, firmware, probes and the two new actions), none of which I have run against real hardware. When you add one, the plugin writes a line in the Event Log saying so, and I would be grateful to hear on the Indigo forum or here on GitHub whether it works, so I can mark it as proven.
 
 | Your Shelly | Relays | Power and energy | Proven? |
 |---|---|---|---|
@@ -66,6 +67,8 @@ For the newer Plus, Pro, Gen 3 and Gen 4 Shellys, use my other plugin, [Shelly D
 The [full guide](https://highsteads.github.io/ShellyGen1/) goes through each step, explains every setting, and covers what to do if something does not work.
 
 ## What's new
+
+**v1.10.0** — Inputs as on/off states with an **Input Changed** trigger, the Wi-Fi signal, how long each Shelly has been running with a **Shelly Restarted** trigger, the Shelly's own temperature, firmware waiting with its own trigger, add-on and UNI temperature and humidity probes, and **Update Shelly Firmware** and **Restart Shelly** actions, all read from the check the plugin already makes and none of it proven on real hardware yet. After a full review, a command whose reply goes missing is never sent again, and one Shelly that stops answering no longer holds up the others. The [version history](https://highsteads.github.io/ShellyGen1/changelog.html) has the rest.
 
 **v1.9.0** — A password for protected Shellys, **Discover Gen 1 Shellys** on the Plugins menu, button presses from a relay's input as a **Button Pressed** trigger, overpower and overtemperature flags with their own trigger, and Shelly EM and 3EM meter channels as devices. All of it except the password was built from Shelly's own documents and has not been proven on real hardware yet, and the Event Log says so when you first use a model.
 

@@ -26,6 +26,10 @@ What it shows in Indigo:
 | **Overpower** and **Overtemperature** | On a Shelly that reports them. **True** when the Shelly says the load drew more than it allows, or that the Shelly itself has overheated. A Shelly keeps the overpower flag set until it is switched again. |
 | **Power** | Only on a relay with its own meter. The watts the relay's load is drawing now, read every 30 seconds and whenever the relay switches. |
 | **Energy** | Only on a relay with its own meter. The energy used, in kWh. The Shelly counts in watt-minutes and starts again from nought whenever it restarts, so the plugin carries on from the last total instead, so a power cut does not wipe it. Indigo's **Reset Energy** starts it again from nought. |
+| **Input** | Whether the switch or button wired to this relay's input is on or off, as the Shelly saw it at the last check. A press shorter than the time between checks can be missed: use **Report Button Presses** for presses. |
+| **Add-on Switch** | Only on relay 1 of a Shelly with the low-power switch add-on. Whether that switch is on or off. |
+
+Relay 1 of each Shelly also shows what the Shelly says about itself, and so does a UNI's voltage device. See [What a Shelly says about itself](#what-a-shelly-says-about-itself) below.
 
 The first time the plugin sees a meter on a relay, the Event Log says the device now shows its power and energy. A Shelly 1 has no meter, and a Shelly 2 has one meter for both of its relays, so neither of its relays is given it.
 
@@ -34,6 +38,22 @@ The first time the plugin sees a meter on a relay, the Event Log says the device
 Tick **Report Button Presses** in the device's settings and save, and the relay's input tells Indigo about each press from then on. The Shelly must have its input set to a **momentary** button in its own settings. A toggle switch sends no presses, and Indigo already hears about that change as the relay switching. The plugin sets the Shelly's own action addresses for the presses its model has: short and long on most, and on the i3 also double, triple and the two mixed ones. A Shelly Plug has none. Untick it and the plugin takes its addresses out again, leaving anyone else's alone. If presses cannot work, because **Instant Updates from Relays** is off or the Shelly has no press actions, the log says so once. If you delete a relay device, the plugin takes its addresses out of the Shelly too.
 
 Each press sets the **Last Press** states and runs any **Button Pressed** trigger that matches. See [Actions and triggers](actions-and-triggers.md).
+
+### What a Shelly says about itself
+
+New in 1.10.0. These come from the same check the plugin already makes every 30 seconds, so they cost nothing extra. Each one appears only on a Shelly that reports it, and on a Shelly with several relays only relay 1's device carries them, so one restart is one event, not two.
+
+| Shown as | What it means |
+|---|---|
+| **Wi-Fi dBm** and **Wi-Fi Signal** | How strongly the Shelly hears your Wi-Fi, in dBm, and in words: **good** (-67 or better), **fair** (down to -75) or **weak** (below that, where a small device starts to drop out). |
+| **Running For** | How long since the Shelly last started, such as "about 3 days". When it goes back, the Shelly has restarted: the log says so in an ordinary line, and the **Shelly Restarted** trigger runs. It never runs on the first check after the plugin starts. |
+| **Temperature** | The Shelly's own temperature in degrees C, on a model that measures it (1PM, 1L, 2.5, Plug S, Dimmer). |
+| **Firmware**, **Update Waiting** and **New Firmware** | The firmware the Shelly runs, whether Shelly has a newer one for it, and which. When a new version first appears, the log says so once and the **Firmware Update Available** trigger runs. |
+| **Probe 1 Temperature** to **Probe 3 Temperature**, and **Humidity** | From the temperature add-on: up to three DS18B20 probes, or one DHT22 for temperature and humidity. A probe the Shelly cannot read, or one that has been taken off, shows blank rather than its last reading. |
+
+SQL Logger skips **Running For** and **Wi-Fi dBm**, which change at almost every check and would fill the history for no benefit.
+
+All of this was built from Shelly's own documents and is **Built from the documents, not yet proven**: my own Shelly 1 and UNI have no add-on or temperature sensor, and I have not yet seen a restart, an input change or a firmware update come through.
 
 ### Which models are proven
 
@@ -84,6 +104,11 @@ What it shows in Indigo:
 |---|---|
 | **Voltage** | The voltage the UNI measured, to two decimal places. This is what the device list shows. |
 | **Last Update** | The date and time of the last reading, such as `27-09-2026 09:15:04`. If the Shelly is away — the car is out, say — this tells you how old the voltage is. |
+| **Input 1** and **Input 2** | Whether each of the UNI's two inputs is on or off at the last check. |
+| **Wi-Fi**, **Running For**, **Firmware** | As on a relay. See [What a Shelly says about itself](#what-a-shelly-says-about-itself). |
+| **Probe 1 Temperature** to **Probe 5 Temperature**, and **Humidity** | A UNI takes up to five DS18B20 probes, or one DHT22. Blank when there is no reading. |
+
+The inputs, Wi-Fi, running time, firmware and probes are new in 1.10.0 and **Built from the documents, not yet proven**. The shape of the inputs matches a reading from my own UNI, but I have not seen one change.
 
 The UNI's voltage is read every 30 seconds. SQL Logger keeps a history of the voltage but not of the Last Update time, which would only fill the history with a row every 30 seconds for no benefit.
 

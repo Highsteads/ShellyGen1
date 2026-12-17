@@ -228,6 +228,8 @@ PULSE_DEFAULT_SECS = 2    # v1.6.0: the pulse length when an action does not say
 POLL_WORKERS = 4          # deep review 17-12-2026: Shellys read side by side, at most this many
 PUSH_CLIENT_TIMEOUT = 10  # deep review 17-12-2026: seconds the listener waits for a quiet client
 COMMAND_WORDS = {"on": "switch on", "off": "switch off", "toggle": "toggle"}
+READ_BACK_AFTER_UPDATE  = 180  # 1.10.0: a firmware update takes a minute or two, then a restart
+READ_BACK_AFTER_RESTART = 30   # 1.10.0: a Gen 1 Shelly is back on Wi-Fi within about 20 seconds
 
 
 def seconds_in_words(seconds):
@@ -249,6 +251,14 @@ def time_in_words(seconds):
         return f"about {minutes} minutes"
     hours = round(seconds / 3600)
     return "about an hour and a half" if hours < 2 else f"about {hours} hours"
+
+def running_time_in_words(seconds):
+    """A Shelly's uptime as a person says it (1.10.0): days once it is past
+    two, as 'about 400 hours' means nothing at a glance."""
+    seconds = max(0, int(seconds))
+    if seconds < 2 * 86400:
+        return time_in_words(seconds)
+    return f"about {round(seconds / 86400)} days"
 
 # ── v1.6.0: push from the device ────────────────────────────────────────────
 # A Gen 1 Shelly calls a URL when its relay switches (the "actions" in its own
@@ -334,6 +344,60 @@ def switch_source_label(source, ours_recently=False):
     return _SOURCE_LABELS.get(src, f'"{source}"')
 
 
+def wifi_strength_words(rssi):
+    """A Wi-Fi signal in dBm as a person says it (1.10.0). -67 dBm and better
+    is what most makers call good for a small device; below -75 it drops out."""
+    if rssi >= -67:
+        return "good"
+    if rssi >= -75:
+        return "fair"
+    return "weak"
+
+
+def _number(value):
+    """A finite float, or None (bools are not numbers here)."""
+    if isinstance(value, bool):
+        return None
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    return out if out == out and out not in (float("inf"), float("-inf")) else None
+
+
+PROBE_INVALID = 999       # Shelly's Gen 1 docs: a probe that cannot be read says 999
+
+
+def _probe_number(value):
+    out = _number(value)
+    return None if out is None or out >= PROBE_INVALID else out
+
+
+def probe_readings(status, limit):
+    """(temperatures, humidity) from the add-on or UNI probes in /status
+    (1.10.0). Shelly's Gen 1 docs: ext_temperature and ext_humidity are keyed
+    "0", "1", ... with tC and hum, and 999 means the probe could not be read.
+    Temperatures come back as a list `limit` long, None where there is no
+    reading; humidity is the first probe's, or None."""
+    temps = [None] * limit
+    block = status.get("ext_temperature")
+    if isinstance(block, dict):
+        for key, probe in block.items():
+            try:
+                index = int(key)
+            except (TypeError, ValueError):
+                continue
+            if 0 <= index < limit and isinstance(probe, dict):
+                temps[index] = _probe_number(probe.get("tC"))
+    humidity = None
+    block = status.get("ext_humidity")
+    if isinstance(block, dict):
+        probe = block.get("0")
+        if isinstance(probe, dict):
+            humidity = _probe_number(probe.get("hum"))
+    return temps, humidity
+
+
 def join_urls(urls):
     urls = [str(u) for u in urls]
     return urls[0] if len(urls) == 1 else ", ".join(urls[:-1]) + " and " + urls[-1]
@@ -358,7 +422,14 @@ def merge_action_urls(existing, wanted):
 
 # v1.5.2: states rewritten on every poll that carry no history worth keeping.
 # SQL Logger reads the comma-separated `sqlLoggerIgnoreStates` shared prop.
-SQL_LOGGER_CHURN_STATES = ("lastUpdate",)
+SQL_LOGGER_CHURN_STATES = ("lastUpdate", "uptime", "wifiRssi")
+# 1.10.0: uptime counts up and the Wi-Fi signal moves a little at every reading,
+# so both are kept out of SQL Logger's history as lastUpdate is; the plugin adds
+# them to each device's ignore list once (the user's own entries are kept).
+
+# 1.10.0: how many add-on or UNI temperature probes each kind of device shows.
+PROBES_RELAY = 3          # the Shelly 1 / 1PM add-on takes up to three DS18B20s
+PROBES_UNI   = 5          # the UNI takes up to five
 
 
 import logging
@@ -921,6 +992,9 @@ class Plugin(indigo.PluginBase):
         self._listener_errors = {"at": 0.0, "quiet": 0}  # throttle for dropped connections
         self._scan_lock    = threading.Lock()    # Discover and Add Devices never overlap
         self._notes_said   = set()   # one-off notes already given (keys of any kind)
+        # 1.10.0
+        self._uptime       = {}      # dev.id -> the Shelly's uptime at the last reading
+        self._inputs_seen  = set()   # dev.ids read once since start (inputs then compare)
         self._load_credentials(pluginPrefs)
 
         if install_timestamp_filter:
@@ -969,7 +1043,7 @@ class Plugin(indigo.PluginBase):
     def triggerStopProcessing(self, trigger):
         self.triggers = [t for t in self.triggers if t.id != trigger.id]
 
-    def _fire_trigger(self, type_id, dev_id, press=None):
+    def _fire_trigger(self, type_id, dev_id, press=None, match=None):
         for trigger in list(self.triggers):
             if trigger.pluginTypeId != type_id:
                 continue
@@ -981,10 +1055,24 @@ class Plugin(indigo.PluginBase):
                 want_press = trigger.pluginProps.get("press", "any")
                 if want_press and want_press != "any" and want_press != press:
                     continue
+            # 1.10.0: other events filter on fields of their own (Input Changed:
+            # which input, and which way). A blank or "any" field matches all.
+            if match and any(str(trigger.pluginProps.get(key, "any") or "any") not in ("any", value)
+                             for key, value in match.items()):
+                continue
             try:
                 indigo.trigger.execute(trigger)
             except Exception as exc:
                 log(f"trigger {trigger.name} failed: {exc}", level="WARNING")
+
+    def getShellyDevices(self, filter="", valuesDict=None, typeId="", targetId=0):
+        """1.10.0: relays and UNI voltage devices, for events about the Shelly
+        itself (restarts, firmware, inputs)."""
+        result = [("any", "Any Shelly Device")]
+        for dev in sorted(indigo.devices.iter("self"), key=lambda d: d.name):
+            if dev.deviceTypeId in ("shellyRelay", "shellyUniADC"):
+                result.append((str(dev.id), dev.name))
+        return result
 
     def getRelayDevices(self, filter="", valuesDict=None, typeId="", targetId=0):
         result = [("any", "Any Relay")]
@@ -1042,6 +1130,11 @@ class Plugin(indigo.PluginBase):
         # kept, the old flag skipped the start-up model and push set-up.
         self._wrong_device.pop(dev.id, None)
         self._wrong_warned.discard(dev.id)
+        # 1.10.0: a device restarts when its address changes, perhaps to another
+        # Shelly; that one's running time and inputs are not this one's, so the
+        # next reading starts afresh (no restart or input event from it).
+        self._uptime.pop(dev.id, None)
+        self._inputs_seen.discard(dev.id)
 
     def deviceDeleted(self, dev):
         """Deep review 17-12-2026: take a deleted relay's addresses out of its
@@ -1533,9 +1626,17 @@ class Plugin(indigo.PluginBase):
         # the write fails it is announced at the next reading, not every one.
         trips = []
         kv += self._protection_states(dev, relay, status, trips)
+        # 1.10.0: inputs, Wi-Fi, uptime, temperature, firmware and probes, from
+        # the same reading and in the same call (one history row, no extra
+        # request). Events wait, like the trips, until the write has worked.
+        events = []
+        kv += self._shelly_states(dev, status, events, inputs={"input": ch},
+                                  external_switch=(ch == 0), probes=PROBES_RELAY,
+                                  whole_device=(ch == 0))
         # v1.7.0: never clears the error state; only _note_recovery does.
         dev.updateStatesOnServer(kv, clearErrorState=False)
         after.extend(trips)
+        after.extend(events)
         if moved and who and who != "Indigo":
             name = dev.name
             after.append(lambda: self._log_activity(
@@ -1543,6 +1644,109 @@ class Plugin(indigo.PluginBase):
             after.append(lambda: self._fire_trigger("switchedOutsideIndigo", dev_id))
         if self.debug:
             log(f"{dev.name}: {'ON' if is_on else 'OFF'}")
+
+    def _shelly_states(self, dev, status, events, inputs=None, external_switch=False,
+                       probes=0, whole_device=True):
+        """1.10.0: what /status says about the Shelly itself, as state writes.
+
+        Every part is written only when /status carries it, so a model without
+        it (or a firmware that leaves it out) writes nothing new. All of it is
+        built from Shelly's Gen 1 API documents (the /status reply), apart from
+        the UNI's inputs block, which matches a reading taken from this house's
+        UNI. Events (Input Changed, Shelly Restarted, Firmware Update
+        Available) are added to `events`, to run once the states are written.
+        `whole_device` is False for relay 2 onwards of a Shelly with several:
+        the Shelly's own Wi-Fi, running time, temperature, firmware and probes
+        go on its first relay only, so one restart is one event, not two.
+        """
+        kv = []
+        first = dev.id not in self._inputs_seen
+        self._inputs_seen.add(dev.id)
+        dev_id, name = dev.id, dev.name
+
+        # Inputs: the switch or button wired to the Shelly, on or off.
+        readings = []
+        block = status.get("inputs")
+        for key, index in (inputs or {}).items():
+            if isinstance(block, list) and 0 <= index < len(block) \
+                    and isinstance(block[index], dict) and "input" in block[index]:
+                readings.append((key, bool(block[index]["input"])))
+        if external_switch:
+            ext = status.get("ext_switch")
+            probe = ext.get("0") if isinstance(ext, dict) else None
+            if isinstance(probe, dict) and "input" in probe:
+                readings.append(("externalSwitch", bool(probe["input"])))
+        for key, is_on in readings:
+            kv.append({"key": key, "value": is_on})
+            before = dev.states.get(key)
+            if not first and before is not None and before != "" and bool(before) != is_on:
+                events.append(lambda k=key, v=is_on: self._fire_trigger(
+                    "inputChanged", dev_id, match={"input": k, "change": "on" if v else "off"}))
+
+        if not whole_device:
+            return kv
+
+        # Wi-Fi signal.
+        wifi = status.get("wifi_sta")
+        rssi = _number(wifi.get("rssi")) if isinstance(wifi, dict) else None
+        if rssi is not None:
+            rssi = int(rssi)
+            kv.append({"key": "wifiRssi", "value": rssi, "uiValue": f"{rssi} dBm"})
+            kv.append({"key": "wifiSignal", "value": wifi_strength_words(rssi)})
+
+        # Uptime, and a restart when it falls. Never on the first reading since
+        # the plugin started: there is nothing to compare it with.
+        uptime = _number(status.get("uptime"))
+        if uptime is not None and uptime >= 0:
+            uptime = int(uptime)
+            kv.append({"key": "uptime", "value": uptime, "uiValue": running_time_in_words(uptime)})
+            before = self._uptime.get(dev_id)
+            self._uptime[dev_id] = uptime
+            if before is not None and uptime < before:
+                events.append(lambda: log(f"{name}: the Shelly has restarted. It has been "
+                                          f"running again for {running_time_in_words(uptime)}."))
+                events.append(lambda: self._fire_trigger("shellyRestarted", dev_id))
+
+        # The Shelly's own temperature (1PM, 1L, 2.5, Plug S, Dimmer).
+        temp = _number(status.get("temperature"))
+        if temp is None and isinstance(status.get("tmp"), dict) \
+                and status["tmp"].get("is_valid", True) is not False:
+            temp = _number(status["tmp"].get("tC"))
+        if temp is not None:
+            kv.append({"key": "temperature", "value": round(temp, 1),
+                       "uiValue": f"{temp:.1f} degrees"})
+
+        # Firmware, and a new version waiting (once for each new version).
+        update = status.get("update")
+        if isinstance(update, dict):
+            running = str(update.get("old_version") or "")
+            waiting = bool(update.get("has_update")) and str(update.get("new_version") or "")
+            if running:
+                kv.append({"key": "firmwareVersion", "value": running})
+            kv.append({"key": "firmwareUpdateAvailable", "value": bool(waiting)})
+            kv.append({"key": "firmwareNewVersion", "value": waiting or ""})
+            if waiting and waiting != (dev.states.get("firmwareNewVersion") or ""):
+                events.append(lambda: log(f"{name}: a firmware update is waiting for the "
+                                          f"Shelly, version {waiting}. It is running "
+                                          f"{running or 'a version it did not give'}."))
+                events.append(lambda: self._fire_trigger("firmwareAvailable", dev_id))
+
+        # Add-on or UNI temperature probes, and a humidity probe. A probe that
+        # has gone is shown blank rather than its last reading.
+        if probes:
+            temps, humidity = probe_readings(status, probes)
+            for index, value in enumerate(temps, start=1):
+                kv += self._probe_state(dev, f"probeTemperature{index}", value, " degrees")
+            kv += self._probe_state(dev, "probeHumidity", humidity, "%")
+        return kv
+
+    @staticmethod
+    def _probe_state(dev, key, value, unit):
+        if value is not None:
+            return [{"key": key, "value": round(value, 1), "uiValue": f"{value:.1f}{unit}"}]
+        if dev.states.get(key) not in (None, ""):
+            return [{"key": key, "value": "", "uiValue": ""}]
+        return []
 
     def _protection_states(self, dev, relay, status, trips):
         """The overpower and overtemperature flags as state writes, and a trigger
@@ -1825,6 +2029,7 @@ class Plugin(indigo.PluginBase):
                                        "a Shelly UNI")
             return
         self._note_recovery(dev)
+        events = []
         # One call, so SQL Logger stores one history row per reading (v1.5.2).
         dev.updateStatesOnServer([
             {"key": "onOffState", "value": True},
@@ -1832,8 +2037,15 @@ class Plugin(indigo.PluginBase):
             # v1.5.3: with the date. A time alone made a two-day-old reading
             # (the car away) look current.
             {"key": "lastUpdate", "value": datetime.now().strftime("%d-%m-%Y %H:%M:%S")},
-        ], clearErrorState=False)                     # v1.7.0: see _note_recovery
+        ] + self._shelly_states(dev, status, events,             # 1.10.0
+                                inputs={"input1": 0, "input2": 1}, probes=PROBES_UNI),
+            clearErrorState=False)                    # v1.7.0: see _note_recovery
         dev.updateStateImageOnServer(indigo.kStateImageSel.SensorOn)
+        for job in events:
+            try:
+                job()
+            except Exception as exc:
+                log(f"{dev.name}: a follow-up to its reading failed: {exc}", level="WARNING")
         if self.debug:
             log(f"{dev.name}: {voltage:.2f} V")
 
@@ -2027,6 +2239,65 @@ class Plugin(indigo.PluginBase):
         # v1.5.3: read it back once the timer has run. Indigo used to show ON
         # until the next 30-second poll after the relay had already opened.
         self._read_back_later(dev.id, seconds + PULSE_REPOLL_SECS)
+
+    # ── Custom actions: firmware update and restart (1.10.0) ────────────
+    # Built from Shelly's Gen 1 API documents (/ota?update=1 and /reboot), not
+    # yet proven on a real Shelly. Each is sent once, only to a device switched
+    # on in Indigo whose Shelly answers /shelly with the device's own MAC, and
+    # never again after a lost reply: the Shelly may already be updating or
+    # restarting, and a second request could interrupt it.
+
+    def updateShellyFirmware(self, action):
+        self._shelly_maintenance(action, "/ota?update=1", "update its firmware",
+                                 READ_BACK_AFTER_UPDATE)
+
+    def restartShelly(self, action):
+        self._shelly_maintenance(action, "/reboot", "restart", READ_BACK_AFTER_RESTART)
+
+    def _shelly_maintenance(self, action, path, what, read_back_after):
+        try:
+            dev = indigo.devices[action.deviceId]
+        except KeyError:
+            log(f"The Shelly was not asked to {what}: device {action.deviceId} no longer "
+                f"exists.", level="ERROR")
+            return
+        if not getattr(dev, "enabled", True):
+            log(f"{dev.name}: it is switched off in Indigo, so the Shelly was not asked to "
+                f"{what}.", level="WARNING")
+            return
+        ip = dev.pluginProps.get("ip_address", "").strip()
+        if not ip:
+            log(f"{dev.name}: it has no IP address, so the Shelly was not asked to {what}. "
+                f"Open the device and enter one.", level="ERROR")
+            return
+        if self._refuse_wrong_device(dev):
+            return
+        if not self._identity_confirmed(dev, ip):
+            log(f"{dev.name}: the Shelly at {ip} could not be confirmed as this device's own "
+                f"(no MAC address recorded yet, a different one, or no answer), so it was not "
+                f"asked to {what}.", level="ERROR")
+            return
+        self._say_once(("unproven", path),
+                       f"Asking a Shelly to {what} is built from Shelly's documents and has not "
+                       f"yet been proven on a real Shelly. Please report how it goes.")
+        body, why = _http_fetch(f"http://{ip}{path}")
+        if body is None:
+            if why == NO_ANSWER:
+                log(f"{dev.name}: the Shelly at {ip} did not reply when asked to {what}, so it "
+                    f"may have started. It was not asked again; the plugin reads it again in "
+                    f"{time_in_words(read_back_after)}.", level="WARNING")
+                self._read_back_later(dev.id, read_back_after)
+            elif why == LOGIN:
+                log(f"{dev.name}: the Shelly at {ip} wants a username and password before it "
+                    f"will {what}, so nothing happened. Check the login in Plugins -> "
+                    f"Shelly Gen 1 -> Configure.", level="ERROR")
+            else:
+                log(f"{dev.name}: the Shelly at {ip} refused to {what}, so nothing happened.",
+                    level="ERROR")
+            return
+        log(f"{dev.name}: the Shelly at {ip} was asked to {what}, and said it would. The "
+            f"plugin reads it again in {time_in_words(read_back_after)}.")
+        self._read_back_later(dev.id, read_back_after)
 
     def _read_back_later(self, dev_id, delay):
         timer = threading.Timer(delay, self._safe_update, args=(dev_id,))
