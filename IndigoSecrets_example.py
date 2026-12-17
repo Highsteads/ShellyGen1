@@ -24,6 +24,6 @@ SHELLY_GEN1_PASSWORD = ""
 INDIGO_SERVER_IP = ""
 
 # Extra subnets for Discover to search, as whole private /24 subnets separated by
-# commas, for example "192.168.1.0/24, 192.168.4.0/24". Discover also searches
+# commas, for example "192.168.1.0/24, 192.168.2.0/24". Discover also searches
 # this Mac's subnet and those of the Shellys you already have.
 SHELLY_DISCOVERY_SUBNETS = ""

@@ -425,10 +425,13 @@ def merge_action_urls(existing, wanted):
 
 # v1.5.2: states rewritten on every poll that carry no history worth keeping.
 # SQL Logger reads the comma-separated `sqlLoggerIgnoreStates` shared prop.
-SQL_LOGGER_CHURN_STATES = ("lastUpdate", "uptime", "wifiRssi")
+SQL_LOGGER_CHURN_STATES = ("lastUpdate", "uptime", "uptime.ui", "wifiRssi", "wifiRssi.ui")
 # 1.10.0: uptime counts up and the Wi-Fi signal moves a little at every reading,
 # so both are kept out of SQL Logger's history as lastUpdate is; the plugin adds
 # them to each device's ignore list once (the user's own entries are kept).
+# Audit of 1.10.0: SQL Logger compares every key of dev.states, and the shown
+# text of a state (its uiValue) is a key of its own, "uptime.ui", so those go
+# in too or every reading would still add a row.
 
 # 1.10.0: how many add-on or UNI temperature probes each kind of device shows.
 PROBES_RELAY = 3          # the Shelly 1 / 1PM add-on takes up to three DS18B20s
@@ -998,6 +1001,8 @@ class Plugin(indigo.PluginBase):
         # 1.10.0
         self._uptime       = {}      # dev.id -> the Shelly's uptime at the last reading
         self._inputs_seen  = set()   # dev.ids read once since start (inputs then compare)
+        self._probes_seen  = {}      # dev.id -> probe states given a reading since start
+        self._notes_lock   = threading.Lock()   # audit of 1.10.0: _notes_said is shared
         self._load_credentials(pluginPrefs)
 
         if install_timestamp_filter:
@@ -1138,6 +1143,7 @@ class Plugin(indigo.PluginBase):
         # next reading starts afresh (no restart or input event from it).
         self._uptime.pop(dev.id, None)
         self._inputs_seen.discard(dev.id)
+        self._probes_seen.pop(dev.id, None)
 
     def deviceDeleted(self, dev):
         """Deep review 17-12-2026: take a deleted relay's addresses out of its
@@ -1627,19 +1633,21 @@ class Plugin(indigo.PluginBase):
         # v1.9.0: the Shelly's overpower and overtemperature flags. Deep review
         # 17-12-2026: a trip is announced only once its state is written; if
         # the write fails it is announced at the next reading, not every one.
-        trips = []
-        kv += self._protection_states(dev, relay, status, trips)
-        # 1.10.0: inputs, Wi-Fi, uptime, temperature, firmware and probes, from
-        # the same reading and in the same call (one history row, no extra
-        # request). Events wait, like the trips, until the write has worked.
-        events = []
-        kv += self._shelly_states(dev, status, events, inputs={"input": ch},
-                                  external_switch=(ch == 0), probes=PROBES_RELAY,
-                                  whole_device=(ch == 0))
+        trips, seen = [], []
+        kv += self._protection_states(dev, relay, status, trips, seen)
         # v1.7.0: never clears the error state; only _note_recovery does.
         dev.updateStatesOnServer(kv, clearErrorState=False)
+        # Audit of 1.10.0: the first reading is recorded only once it is
+        # written, so a write that fails does not lose that reading's trips.
+        for job in seen:
+            job()
         after.extend(trips)
-        after.extend(events)
+        # 1.10.0: inputs, Wi-Fi, uptime, temperature, firmware and probes, from
+        # the same reading (no extra request) but in a call of their own, so
+        # nothing new can ever hold up the relay's own state.
+        after.extend(self._write_about_shelly(dev, self._shelly_states(
+            dev, status, inputs={"input": ch}, external_switch=(ch == 0),
+            probes=PROBES_RELAY, whole_device=(ch == 0))))
         if moved and who and who != "Indigo":
             name = dev.name
             after.append(lambda: self._log_activity(
@@ -1648,24 +1656,29 @@ class Plugin(indigo.PluginBase):
         if self.debug:
             log(f"{dev.name}: {'ON' if is_on else 'OFF'}")
 
-    def _shelly_states(self, dev, status, events, inputs=None, external_switch=False,
+    def _shelly_states(self, dev, status, inputs=None, external_switch=False,
                        probes=0, whole_device=True):
-        """1.10.0: what /status says about the Shelly itself, as state writes.
+        """1.10.0: what /status says about the Shelly itself.
 
-        Every part is written only when /status carries it, so a model without
-        it (or a firmware that leaves it out) writes nothing new. All of it is
-        built from Shelly's Gen 1 API documents (the /status reply), apart from
-        the UNI's inputs block, which matches a reading taken from this house's
-        UNI. Events (Input Changed, Shelly Restarted, Firmware Update
-        Available) are added to `events`, to run once the states are written.
-        `whole_device` is False for relay 2 onwards of a Shelly with several:
-        the Shelly's own Wi-Fi, running time, temperature, firmware and probes
-        go on its first relay only, so one restart is one event, not two.
+        Returns (kv, clears, events, commit) for _write_about_shelly: the state
+        writes, any probe readings to blank, the events to run once the states
+        are written (Input Changed, Shelly Restarted, Firmware Update
+        Available), and the in-memory notes to keep once they are. Nothing is
+        remembered until the write has worked, so a failed write loses no
+        event: the next reading compares with the same thing again.
+
+        Every part is written only when /status carries it. All of it is built
+        from Shelly's Gen 1 API documents, apart from the UNI's inputs block,
+        which matches a reading taken from this house's UNI. `whole_device` is
+        False for relay 2 onwards: the Shelly's own Wi-Fi, running time,
+        temperature, firmware and probes go on relay 1 and the UNI's voltage
+        device, and the restart and firmware events come from one of those
+        only (see _speaks_for_shelly).
         """
-        kv = []
-        first = dev.id not in self._inputs_seen
-        self._inputs_seen.add(dev.id)
+        kv, clears, events, commit = [], [], [], []
         dev_id, name = dev.id, dev.name
+        first = dev_id not in self._inputs_seen
+        commit.append(lambda: self._inputs_seen.add(dev_id))
 
         # Inputs: the switch or button wired to the Shelly, on or off.
         readings = []
@@ -1687,7 +1700,8 @@ class Plugin(indigo.PluginBase):
                     "inputChanged", dev_id, match={"input": k, "change": "on" if v else "off"}))
 
         if not whole_device:
-            return kv
+            return kv, clears, events, commit
+        speaks = self._speaks_for_shelly(dev)
 
         # Wi-Fi signal.
         wifi = status.get("wifi_sta")
@@ -1704,13 +1718,16 @@ class Plugin(indigo.PluginBase):
             uptime = int(uptime)
             kv.append({"key": "uptime", "value": uptime, "uiValue": running_time_in_words(uptime)})
             before = self._uptime.get(dev_id)
-            self._uptime[dev_id] = uptime
-            if before is not None and uptime < before:
-                events.append(lambda: log(f"{name}: the Shelly has restarted. It has been "
-                                          f"running again for {running_time_in_words(uptime)}."))
+            commit.append(lambda: self._uptime.__setitem__(dev_id, uptime))
+            if speaks and before is not None and uptime < before:
+                # Audit of 1.10.0: at debug, so a Shelly in a car that comes
+                # home each day adds nothing to the Event Log. The event runs.
+                events.append(lambda: self.logger.debug(
+                    f"{name}: the Shelly has restarted. It has been running again for "
+                    f"{running_time_in_words(uptime)}."))
                 events.append(lambda: self._fire_trigger("shellyRestarted", dev_id))
 
-        # The Shelly's own temperature (1PM, 1L, 2.5, Plug S, Dimmer).
+        # The Shelly's own temperature (1PM, 1L, 2.5, Plug S).
         temp = _number(status.get("temperature"))
         if temp is None and isinstance(status.get("tmp"), dict) \
                 and status["tmp"].get("is_valid", True) is not False:
@@ -1728,30 +1745,79 @@ class Plugin(indigo.PluginBase):
                 kv.append({"key": "firmwareVersion", "value": running})
             kv.append({"key": "firmwareUpdateAvailable", "value": bool(waiting)})
             kv.append({"key": "firmwareNewVersion", "value": waiting or ""})
-            if waiting and waiting != (dev.states.get("firmwareNewVersion") or ""):
+            if speaks and waiting and waiting != (dev.states.get("firmwareNewVersion") or ""):
                 events.append(lambda: log(f"{name}: a firmware update is waiting for the "
                                           f"Shelly, version {waiting}. It is running "
                                           f"{running or 'a version it did not give'}."))
                 events.append(lambda: self._fire_trigger("firmwareAvailable", dev_id))
 
-        # Add-on or UNI temperature probes, and a humidity probe. A probe that
-        # has gone is shown blank rather than its last reading.
+        # Add-on or UNI probes. Audit of 1.10.0: a probe is blanked only when
+        # this run has itself shown a reading for it that has now gone. A
+        # newly added state reads 0 on an existing device; blanking from that
+        # would write to every device, fitted with a probe or not.
         if probes:
             temps, humidity = probe_readings(status, probes)
-            for index, value in enumerate(temps, start=1):
-                kv += self._probe_state(dev, f"probeTemperature{index}", value, " degrees")
-            kv += self._probe_state(dev, "probeHumidity", humidity, "%")
-        return kv
+            shown = self._probes_seen.get(dev_id, set())
+            values = [(f"probeTemperature{i}", v, " degrees") for i, v in enumerate(temps, 1)]
+            values.append(("probeHumidity", humidity, "%"))
+            for key, value, unit in values:
+                if value is not None:
+                    kv.append({"key": key, "value": round(value, 1),
+                               "uiValue": f"{value:.1f}{unit}"})
+                    commit.append(lambda k=key: self._probes_seen.setdefault(dev_id, set()).add(k))
+                elif key in shown:
+                    clears.append({"key": key, "value": "", "uiValue": ""})
+        return kv, clears, events, commit
 
-    @staticmethod
-    def _probe_state(dev, key, value, unit):
-        if value is not None:
-            return [{"key": key, "value": round(value, 1), "uiValue": f"{value:.1f}{unit}"}]
-        if dev.states.get(key) not in (None, ""):
-            return [{"key": key, "value": "", "uiValue": ""}]
-        return []
+    def _write_about_shelly(self, dev, about):
+        """Write what _shelly_states found, in calls of their own, and return
+        the events to run. A probe's blanking goes in a third call, so that if
+        Indigo ever refused a blank for a number it holds up nothing else; it
+        is tried once whatever happens. A failed write is said once."""
+        kv, clears, events, commit = about
+        if kv:
+            try:
+                dev.updateStatesOnServer(kv, clearErrorState=False)
+            except Exception as exc:
+                self._say_once(("about write", dev.id),
+                               f"{dev.name}: the Shelly's own details (its Wi-Fi, running time "
+                               f"and so on) could not be written ({exc}). The relay and its "
+                               f"readings carry on as before.", level="WARNING")
+                return []
+        for job in commit:
+            job()
+        if clears:
+            shown = self._probes_seen.get(dev.id, set())
+            for item in clears:
+                shown.discard(item["key"])
+            try:
+                dev.updateStatesOnServer(clears, clearErrorState=False)
+            except Exception as exc:
+                self.logger.debug(f"{dev.name}: blanking a probe reading failed: {exc}")
+        return events
 
-    def _protection_states(self, dev, relay, status, trips):
+    def _speaks_for_shelly(self, dev):
+        """Audit of 1.10.0: of the devices at one Shelly's address that carry
+        what it says about itself (relay 1, and a UNI's voltage device), the
+        one that raises its restart and firmware events, so one restart is one
+        event. Relay 1 if there is one, else the voltage device; the lowest id
+        among equals. True if the others cannot be read."""
+        ip = (getattr(dev, "pluginProps", None) or {}).get("ip_address", "").strip()
+        try:
+            same = [d for d in indigo.devices.iter("self")
+                    if getattr(d, "enabled", True)
+                    and (d.pluginProps.get("ip_address", "") or "").strip() == ip
+                    and (d.deviceTypeId == "shellyUniADC"
+                         or (d.deviceTypeId == "shellyRelay"
+                             and relay_channel(d.pluginProps) == 0))]
+        except Exception:
+            return True
+        if not ip or dev.id not in {d.id for d in same}:
+            return True
+        relays = [d for d in same if d.deviceTypeId == "shellyRelay"]
+        return min(relays or same, key=lambda d: d.id).id == dev.id
+
+    def _protection_states(self, dev, relay, status, trips, seen=None):
         """The overpower and overtemperature flags as state writes, and a trigger
         and a WARNING when one goes from clear to set.
 
@@ -1768,10 +1834,16 @@ class Plugin(indigo.PluginBase):
             flags["overtemperature"] = bool(status["overtemperature"])
         if not flags:
             return []
-        seen = dev.id in self._protection_seen
-        self._protection_seen.add(dev.id)
+        known = dev.id in self._protection_seen
+        # Audit of 1.10.0: recorded once the write has worked (`seen` holds
+        # the job for the caller), so a failed write does not lose the trip.
+        record = lambda: self._protection_seen.add(dev.id)   # noqa: E731
+        if seen is None:
+            record()
+        else:
+            seen.append(record)
         tripped = [name for name in ("overpower", "overtemperature")
-                   if flags.get(name) and seen and not as_bool(dev.states.get(name))]
+                   if flags.get(name) and known and not as_bool(dev.states.get(name))]
         if tripped:
             words = {"overpower": "an overpower condition, which means whatever it switches "
                                   "drew more power than the Shelly allows",
@@ -2032,7 +2104,6 @@ class Plugin(indigo.PluginBase):
                                        "a Shelly UNI")
             return
         self._note_recovery(dev)
-        events = []
         # One call, so SQL Logger stores one history row per reading (v1.5.2).
         dev.updateStatesOnServer([
             {"key": "onOffState", "value": True},
@@ -2040,10 +2111,12 @@ class Plugin(indigo.PluginBase):
             # v1.5.3: with the date. A time alone made a two-day-old reading
             # (the car away) look current.
             {"key": "lastUpdate", "value": datetime.now().strftime("%d-%m-%Y %H:%M:%S")},
-        ] + self._shelly_states(dev, status, events,             # 1.10.0
-                                inputs={"input1": 0, "input2": 1}, probes=PROBES_UNI),
-            clearErrorState=False)                    # v1.7.0: see _note_recovery
+        ], clearErrorState=False)                     # v1.7.0: see _note_recovery
         dev.updateStateImageOnServer(indigo.kStateImageSel.SensorOn)
+        # 1.10.0: what the UNI says about itself, in a call of its own (see
+        # _write_about_shelly), never in the voltage's.
+        events = self._write_about_shelly(dev, self._shelly_states(
+            dev, status, inputs={"input1": 0, "input2": 1}, probes=PROBES_UNI))
         for job in events:
             try:
                 job()
@@ -2114,10 +2187,12 @@ class Plugin(indigo.PluginBase):
         back off the action thread to show what really happened."""
         if self._refuse_wrong_device(dev):
             return
-        self._last_command[dev.id] = time.time()
+        undo = self._note_command(dev.id)
         ch = relay_channel(dev.pluginProps)              # v1.8.0: was always relay 0
         body, why = _http_fetch(f"http://{ip}/relay/{ch}?turn={turn}")
         if body is None:
+            if why in (REFUSED, LOGIN):
+                undo()
             self._command_went_unanswered(dev, ip, COMMAND_WORDS.get(turn, turn), why)
             return
         try:
@@ -2135,6 +2210,26 @@ class Plugin(indigo.PluginBase):
             is_on = bool(ison)
         self._write_own_switch(dev, is_on)
         self._log_activity(f'sent "{dev.name}" {"on" if is_on else "off"}')
+
+    def _note_command(self, dev_id, pulse_for=None):
+        """Record that Indigo is sending a command now (before it goes, so a
+        push that beats the reply still counts as Indigo's), and return what
+        puts the record back. Audit of 1.10.0: a command the Shelly refused,
+        or stopped for a login, switched nothing, so a change seen next is not
+        Indigo's and must not be credited to it."""
+        before = (self._last_command.get(dev_id), self._pulse_until.get(dev_id))
+        self._last_command[dev_id] = time.time()
+        if pulse_for is not None:
+            self._pulse_until[dev_id] = time.time() + pulse_for + COMMAND_WINDOW
+
+        def undo():
+            for store, value in ((self._last_command, before[0]),
+                                 (self._pulse_until, before[1])):
+                if value is None:
+                    store.pop(dev_id, None)
+                else:
+                    store[dev_id] = value
+        return undo
 
     def _command_went_unanswered(self, dev, ip, what, why, read_back=True):
         """A command that brought no reply back: say why in plain words and,
@@ -2224,13 +2319,14 @@ class Plugin(indigo.PluginBase):
             seconds = PULSE_DEFAULT_SECS
         seconds = max(0.5, min(seconds, 3600))
         seconds = int(seconds) if seconds == int(seconds) else seconds
-        self._last_command[dev.id] = time.time()
-        self._pulse_until[dev.id] = time.time() + seconds + COMMAND_WINDOW
+        undo = self._note_command(dev.id, pulse_for=seconds)
         ch = relay_channel(dev.pluginProps)              # v1.8.0: was always relay 0
         # Deep review 17-12-2026: sent once. A pulse whose reply was lost used
         # to be sent again, which could pulse a garage door twice.
         body, why = _http_fetch(f"http://{ip}/relay/{ch}?turn=on&timer={seconds}")
         if body is None:
+            if why in (REFUSED, LOGIN):
+                undo()
             self._command_went_unanswered(dev, ip, f"pulse for {seconds_in_words(seconds)}", why)
             if why == NO_ANSWER:
                 self._read_back_later(dev.id, seconds + PULSE_REPOLL_SECS)
@@ -2831,9 +2927,10 @@ class Plugin(indigo.PluginBase):
 
     def _say_once(self, key, message, level="INFO"):
         """Log `message` the first time `key` is seen (deep review 17-12-2026)."""
-        if key in self._notes_said:
-            return
-        self._notes_said.add(key)
+        with self._notes_lock:
+            if key in self._notes_said:
+                return
+            self._notes_said.add(key)
         log(message, level=level)
 
     def _identity_confirmed(self, dev, ip):
@@ -3155,7 +3252,8 @@ class Plugin(indigo.PluginBase):
             return
         # Deep review 17-12-2026: kept only once it is listening.
         self.push_server = server
-        self._notes_said.discard("push not listening")
+        with self._notes_lock:
+            self._notes_said.discard("push not listening")
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.logger.debug(f"push listener on port {self.push_port}")
 
@@ -3192,10 +3290,13 @@ class Plugin(indigo.PluginBase):
         try:
             dev = indigo.devices[dev_id]
         except KeyError:
-            self._refused_push(("gone", dev_id, sender),
-                               f"The Shelly at {sender} is still telling Indigo about device "
-                               f"{dev_id}, which no longer exists, so it is ignored. Remove that "
-                               f"address under Actions on the Shelly's own web page.")
+            # Audit of 1.10.0: once for each sender, not each made-up device
+            # number, so one host cannot fill the log or the list of notes.
+            self._refused_push(("gone", sender),
+                               f"The Shelly at {sender} is still telling Indigo about a device "
+                               f"that no longer exists (device {dev_id}), so it is ignored. "
+                               f"Remove that address under Actions on the Shelly's own web "
+                               f"page. Any more from it are not logged.")
             return 404
         if dev.pluginId != PLUGIN_ID or dev.deviceTypeId != "shellyRelay":
             return 404
@@ -3247,10 +3348,12 @@ class Plugin(indigo.PluginBase):
         self._say_once(("push refused",) + tuple(key), message)
 
     def _push_taken(self, dev_id):
-        for key in [k for k in self._notes_said
-                    if isinstance(k, tuple) and k[:1] == ("push refused",)
-                    and len(k) > 2 and k[2] == dev_id]:
-            self._notes_said.discard(key)
+        # Audit of 1.10.0: under the lock, as the listener's threads add notes.
+        with self._notes_lock:
+            for key in [k for k in self._notes_said
+                        if isinstance(k, tuple) and k[:1] == ("push refused",)
+                        and len(k) > 2 and k[2] == dev_id]:
+                self._notes_said.discard(key)
 
     def _handle_press(self, dev, kind):
         """v1.9.0: a press reported by the Shelly's input. Only a device that asked

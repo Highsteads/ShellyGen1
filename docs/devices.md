@@ -41,17 +41,17 @@ Each press sets the **Last Press** states and runs any **Button Pressed** trigge
 
 ### What a Shelly says about itself
 
-New in 1.10.0. These come from the same check the plugin already makes every 30 seconds, so they cost nothing extra. Each one appears only on a Shelly that reports it, and on a Shelly with several relays only relay 1's device carries them, so one restart is one event, not two.
+New in 1.10.0. These come from the same check the plugin already makes every 30 seconds, so they cost nothing extra. Each one appears only on a Shelly that reports it, and on a Shelly with several relays only relay 1's device carries them. A UNI's voltage device carries them too; when a UNI has both, its relay 1 device is the one that raises **Shelly Restarted** and **Firmware Update Available**, so one restart is one event, not two. These details are written separately from the relay's on/off state and readings, so nothing new can hold those up, and a probe is shown blank only once the plugin has itself seen it give a reading.
 
 | Shown as | What it means |
 |---|---|
 | **Wi-Fi dBm** and **Wi-Fi Signal** | How strongly the Shelly hears your Wi-Fi, in dBm, and in words: **good** (-67 or better), **fair** (down to -75) or **weak** (below that, where a small device starts to drop out). |
-| **Running For** | How long since the Shelly last started, such as "about 3 days". When it goes back, the Shelly has restarted: the log says so in an ordinary line, and the **Shelly Restarted** trigger runs. It never runs on the first check after the plugin starts. |
-| **Temperature** | The Shelly's own temperature in degrees C, on a model that measures it (1PM, 1L, 2.5, Plug S, Dimmer). |
+| **Running For** | How long since the Shelly last started, such as "about 3 days". When it goes back, the Shelly has restarted and the **Shelly Restarted** trigger runs. The Event Log stays quiet about it (the plugin's own debug log has a line), so a Shelly in a car that comes home each day adds nothing. It never runs on the first check after the plugin starts. |
+| **Temperature** | The Shelly's own temperature in degrees C, on a model that measures it (1PM, 1L, 2.5, Plug S). |
 | **Firmware**, **Update Waiting** and **New Firmware** | The firmware the Shelly runs, whether Shelly has a newer one for it, and which. When a new version first appears, the log says so once and the **Firmware Update Available** trigger runs. |
 | **Probe 1 Temperature** to **Probe 3 Temperature**, and **Humidity** | From the temperature add-on: up to three DS18B20 probes, or one DHT22 for temperature and humidity. A probe the Shelly cannot read, or one that has been taken off, shows blank rather than its last reading. |
 
-SQL Logger skips **Running For** and **Wi-Fi dBm**, which change at almost every check and would fill the history for no benefit.
+SQL Logger skips **Running For** and **Wi-Fi dBm**, and the words shown for each, which change at almost every check and would fill the history for no benefit.
 
 All of this was built from Shelly's own documents and is **Built from the documents, not yet proven**: my own Shelly 1 and UNI have no add-on or temperature sensor, and I have not yet seen a restart, an input change or a firmware update come through.
 

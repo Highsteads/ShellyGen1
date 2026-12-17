@@ -1060,9 +1060,11 @@ def test_a_refused_push_is_said_once_until_a_push_gets_through(monkeypatch, logg
 def test_a_push_for_a_deleted_device_is_said_once(monkeypatch, logged):
     monkeypatch.setattr(MOD.indigo, "devices", _Devs([]))
     p = _p()
-    for _ in range(3):
-        assert p._handle_push("/shellyG1?devId=7&ev=on", IP) == 404
-    assert len(logged.lines) == 1 and "device 7, which no longer exists" in logged.lines[0][1]
+    for dev_id in (7, 7, 8, 9):
+        assert p._handle_push(f"/shellyG1?devId={dev_id}&ev=on", IP) == 404
+    # Audit of 1.10.0: once for the sender, not once for each device number.
+    assert len(logged.lines) == 1 and "no longer exists (device 7)" in logged.lines[0][1]
+    assert len(p._notes_said) == 1, "made-up device numbers cannot grow the list of notes"
 
 
 # ── n98: covered in test_v190_basics.test_the_dialog_opens_with_the_subnet_of_the_house

@@ -78,16 +78,23 @@ def plugin():
     p._fail_state = {}
     p._uptime = {}
     p._inputs_seen = set()
+    p._probes_seen = {}
+    p._notes_lock = MOD.threading.Lock()
     return p
 
 
 def test_the_merge_keeps_the_user_and_never_narrows_star():
     # 1.10.0: uptime and the Wi-Fi signal move at every reading too.
-    assert MOD.merge_sql_logger_ignore("") == "lastUpdate, uptime, wifiRssi"
-    assert MOD.merge_sql_logger_ignore("onOffState") == "onOffState, lastUpdate, uptime, wifiRssi"
-    assert MOD.merge_sql_logger_ignore("LASTUPDATE, Uptime, wifirssi") is None
-    assert MOD.merge_sql_logger_ignore("lastUpdate") == "lastUpdate, uptime, wifiRssi", \
-        "a device from 1.9 gets the two new ones added once"
+    # Audit of 1.10.0: the shown text of each is a key of its own.
+    every = "lastUpdate, uptime, uptime.ui, wifiRssi, wifiRssi.ui"
+    assert MOD.merge_sql_logger_ignore("") == every
+    assert MOD.merge_sql_logger_ignore("onOffState") == "onOffState, " + every
+    assert MOD.merge_sql_logger_ignore("LASTUPDATE, Uptime, uptime.UI, wifirssi, WIFIRSSI.ui") is None
+    assert MOD.merge_sql_logger_ignore("lastUpdate") == every, \
+        "a device from 1.9 gets the new ones added once"
+    assert MOD.merge_sql_logger_ignore("voltage, lastUpdate, uptime, wifiRssi") == \
+        "voltage, lastUpdate, uptime, wifiRssi, uptime.ui, wifiRssi.ui", \
+        "the user's own entries kept, in their order"
     assert MOD.merge_sql_logger_ignore("*") is None
 
 
@@ -109,7 +116,8 @@ def test_start_comm_adds_last_update_once():
     dev = FakeDev()
     p.deviceStartComm(dev)
     p.deviceStartComm(dev)
-    assert dev.sharedProps["sqlLoggerIgnoreStates"] == "lastUpdate, uptime, wifiRssi"
+    assert dev.sharedProps["sqlLoggerIgnoreStates"] == \
+        "lastUpdate, uptime, uptime.ui, wifiRssi, wifiRssi.ui"
     assert dev.shared_writes == 1
 
 

@@ -54,6 +54,8 @@ def plugin():
     p._notes_said = set()
     p._uptime = {}
     p._inputs_seen = set()
+    p._probes_seen = {}
+    p._notes_lock = MOD.threading.Lock()
     p.push_server = None
     p.push_port = 8179
     return p

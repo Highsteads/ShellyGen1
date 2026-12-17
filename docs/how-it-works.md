@@ -11,7 +11,7 @@ You do not need to know any of this to use the plugin. It is here for anyone who
 
 Every 30 seconds the plugin asks each Shelly how it is — whether a relay is on or off, or what voltage a UNI is reading — and brings Indigo up to date. If a Shelly does not answer, the plugin tries once more half a second later, because these older Shellys sometimes miss a question when they are busy. A Shelly already shown as unreachable is asked once, not twice.
 
-Up to four Shellys are asked at the same time, so one that is switched off does not hold up the others. Each Shelly is still asked only one thing at a time, because these older Shellys drop questions when they are busy.
+Up to four Shellys are asked at the same time, so one that is switched off does not hold up the others. In those regular checks each Shelly is asked only one thing at a time, because these older Shellys drop questions when they are busy. A command from Indigo, or the plugin reading a relay back after it calls in, can still reach a Shelly while a check is under way.
 
 A Shelly that misses one or two checks is not reported. Only after three missed checks in a row, about a minute and a half, is it shown as unreachable, because a Wi-Fi hiccup of a few seconds is common and is not a fault. A Shelly that answers with something the plugin cannot read, three times in a row, is shown as **bad reply** in the same way.
 

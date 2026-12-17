@@ -108,7 +108,8 @@ def test_a_relays_input_and_the_addon_switch_become_states(monkeypatch, logged, 
     p, dev = _p(), _relay()
     _read(monkeypatch, p, dev, DOC_1PM_STATUS)
     assert dev.states["input"] is False and dev.states["externalSwitch"] is True
-    assert len(dev.batches) == 1, "one write, so SQL Logger keeps one row"
+    assert len(dev.batches) == 2, "the relay's own write, then the Shelly's details"
+    assert "input" not in [k["key"] for k in dev.batches[0]]
 
 
 def test_relay_two_reads_its_own_input_and_not_the_addon(monkeypatch, logged):
@@ -203,9 +204,10 @@ def test_a_fall_in_running_time_is_a_restart(monkeypatch, logged, fired):
     again["uptime"] = 20
     _read(monkeypatch, p, dev, again)
     assert fired == [1]
-    assert ("INFO", "Workshop: the Shelly has restarted. It has been running again for "
-                    "20 seconds.") in logged.lines
-    assert not [m for lvl, m in logged.lines if lvl != "INFO"], "never a warning"
+    # Audit of 1.10.0: at debug only, so the Event Log stays quiet.
+    p.logger.debug.assert_any_call("Workshop: the Shelly has restarted. It has been running "
+                                   "again for 20 seconds.")
+    assert not [m for _l, m in logged.lines if "restarted" in m]
     assert dev.states["uptime"] == 20
 
 
@@ -220,7 +222,7 @@ def test_an_often_unpowered_uni_restart_is_only_info(monkeypatch, logged, fired)
         p._fetch_status = lambda d, s=status, **_k: s
         p._update_adc(dev)
     assert fired == [1]
-    assert [lvl for lvl, _m in logged.lines] == ["INFO"]
+    assert logged.lines == [], "a car coming home adds nothing to the Event Log"
 
 
 def test_the_first_reading_after_a_device_restarts_is_not_a_restart(monkeypatch, logged, fired):
@@ -248,16 +250,16 @@ def test_the_shellys_temperature_is_read(monkeypatch, logged):
 
 
 def test_the_temperature_reads_the_top_level_figure_first():
-    kv = _p()._shelly_states(_relay(), {"temperature": 30.04,
-                                        "tmp": {"tC": 99.0, "is_valid": True}}, [])
+    kv, _c, _e, _j = _p()._shelly_states(_relay(), {"temperature": 30.04,
+                                                    "tmp": {"tC": 99.0, "is_valid": True}})
     assert kv == [{"key": "temperature", "value": 30.0, "uiValue": "30.0 degrees"}]
 
 
 def test_the_temperature_falls_back_to_tmp_and_skips_an_invalid_one():
     p, dev = _p(), _relay()
-    kv = p._shelly_states(dev, {"tmp": {"tC": 41.26, "is_valid": True}}, [])
+    kv = p._shelly_states(dev, {"tmp": {"tC": 41.26, "is_valid": True}})[0]
     assert kv == [{"key": "temperature", "value": 41.3, "uiValue": "41.3 degrees"}]
-    assert p._shelly_states(_relay(), {"tmp": {"tC": 41.0, "is_valid": False}}, []) == []
+    assert p._shelly_states(_relay(), {"tmp": {"tC": 41.0, "is_valid": False}})[0] == []
 
 
 # ── 5. firmware ──────────────────────────────────────────────────────────────

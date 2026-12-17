@@ -13,12 +13,14 @@ New, read from the check the plugin already makes every 30 seconds, so nothing e
 
 - **Inputs as states.** A relay shows whether its input is on or off, a UNI shows both of its inputs, and relay 1 shows the low-power switch add-on. A new **Input Changed** trigger runs when one turns on or off.
 - **Wi-Fi signal**, in dBm and in words: good, fair or weak.
-- **How long the Shelly has been running**, and a new **Shelly Restarted** trigger for when that goes back. It never runs on the first check after the plugin starts, and the log line is an ordinary note, never a warning.
+- **How long the Shelly has been running**, and a new **Shelly Restarted** trigger for when that goes back. It never runs on the first check after the plugin starts, and the Event Log stays quiet about it.
 - **The Shelly's own temperature** on a model that measures it.
 - **Firmware**: the version running, whether a newer one is waiting, and a new **Firmware Update Available** trigger that runs once for each new version.
 - **Update Shelly Firmware** and **Restart Shelly** actions. Each checks the Shelly's MAC address first and is sent once, never again after a lost reply.
 - **Add-on and UNI probes**: up to three temperature probes on a relay, five on a UNI, and a humidity probe. A probe with no reading shows blank.
-- On a Shelly with several relays, only relay 1's device carries what the Shelly says about itself, so one restart is one event.
+- On a Shelly with several relays, only relay 1's device carries what the Shelly says about itself, and on a UNI with a relay device and a voltage device only the relay device raises the restart and firmware events, so one restart is one event.
+- These details are written separately from the relay's on/off state and readings, so nothing new can hold those up. SQL Logger skips the running time and the Wi-Fi figure, and the words shown for them. A probe is shown blank only once the plugin has seen it give a reading, so an upgrade writes nothing to a device with no probe.
+- A switch or pulse the Shelly refused, or stopped for a login, is no longer counted as Indigo's when the relay next changes.
 
 Changed after a full review of the plugin:
 

@@ -57,7 +57,7 @@ The plugin sees an input at each check, every 30 seconds or when a relay calls i
 
 ## Shelly Restarted
 
-New in 1.10.0, and **Built from the documents, not yet proven**. This trigger runs when a Shelly's own running time goes back, which means it has restarted: a power cut, a firmware update, or someone pulling the plug. Choose a device or **Any Shelly Device**. It never runs on the first check after the plugin starts. The Event Log says so in an ordinary line, never a warning, so a Shelly that is often unpowered, like one in a car, does not fill the log.
+New in 1.10.0, and **Built from the documents, not yet proven**. This trigger runs when a Shelly's own running time goes back, which means it has restarted: a power cut, a firmware update, or someone pulling the plug. Choose a device or **Any Shelly Device**. It never runs on the first check after the plugin starts. The Event Log stays quiet about it, so a Shelly that is often unpowered, like one in a car, does not fill the log. On a UNI with both a relay device and a voltage device, the trigger names the relay device.
 
 ## Firmware Update Available
 
