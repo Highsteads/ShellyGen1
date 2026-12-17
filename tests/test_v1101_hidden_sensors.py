@@ -36,6 +36,10 @@ class ListedDev(RelayDev):
         self.order = []
         self.deviceTypeId = "shellyRelay"
 
+    def replacePluginPropsOnServer(self, props):
+        self.saves = getattr(self, "saves", 0) + 1
+        super().replacePluginPropsOnServer(props)
+
     def stateListOrDisplayStateIdChanged(self):
         self.refreshes += 1
         self.order.append(("refresh", self.pluginProps.get("sensors_shown", "")))
@@ -202,4 +206,74 @@ def test_a_late_show_for_a_state_already_shown_only_writes(monkeypatch, logged):
     monkeypatch.setattr(MOD.indigo, "devices", _Devs([dev]))
     p._show_sensors(1, [{"key": "temperature", "value": 30.0, "uiValue": "30.0 degrees"}])
     assert dev.refreshes == 0 and logged.lines == []
+    assert getattr(dev, "saves", 0) == 0, "no needless props write"
     assert dev.states["temperature"] == 30.0
+
+
+def test_a_second_sensor_keeps_the_first(monkeypatch, logged):
+    """Audit of 1.10.1 (H14): a sensor seen later joins the ones already shown."""
+    p, dev = _p(), _dev(sensors_shown="temperature")
+    monkeypatch.setattr(MOD.indigo, "devices", _Devs([dev]))
+    p._show_sensors(1, [{"key": "probeHumidity", "value": 50.0, "uiValue": "50.0%"}])
+    assert dev.pluginProps["sensors_shown"] == "temperature,probeHumidity"
+
+
+def test_the_first_reading_goes_through_the_device_as_it_is_after_the_refresh(
+        monkeypatch, logged):
+    """Audit of 1.10.1 (H11): the write uses a device fetched after the state
+    list refresh, not the object from before it."""
+    before, after = _dev(), _dev()
+
+    class Devs(dict):
+        refreshed = False
+
+        def __getitem__(self, key):
+            return after if Devs.refreshed else before
+
+    def refresh():
+        Devs.refreshed = True
+    before.stateListOrDisplayStateIdChanged = refresh
+    monkeypatch.setattr(MOD.indigo, "devices", Devs())
+    _p()._show_sensors(1, [{"key": "temperature", "value": 30.0, "uiValue": "30.0 degrees"}])
+    assert after.states.get("temperature") == 30.0 and "temperature" not in before.states
+
+
+def test_a_props_save_that_fails_is_said_once_and_writes_nothing(monkeypatch, logged):
+    """Audit of 1.10.1: no warning at every check, and no reading written to a
+    state the device does not list."""
+    class NoSave(ListedDev):
+        def replacePluginPropsOnServer(self, props):
+            raise RuntimeError("refused")
+    p = _p()
+    p._notes_said = set()
+    dev = NoSave(1, "Workshop", ip=IP, props={"mac_address": MAC, "channel": "0"})
+    monkeypatch.setattr(MOD.indigo, "devices", _Devs([dev]))
+    item = [{"key": "temperature", "value": 30.0, "uiValue": "30.0 degrees"}]
+    p._show_sensors(1, item)
+    p._show_sensors(1, item)
+    warned = [m for lvl, m in logged.lines if "could not be saved" in m]
+    assert len(warned) == 1 and dev.refreshes == 0 and dev.batches == []
+
+
+def test_the_props_are_read_and_saved_under_the_devices_lock(monkeypatch, logged):
+    """Audit of 1.10.1: two readers finding the same sensor at once save it
+    once and say it once, so the props are read under the device's lock; the
+    state list refresh runs with the lock free."""
+    p, dev = _p(), _dev()
+    p._dev_locks = {}
+    owned = []
+
+    def lock_owned():
+        lock = p._dev_locks.get(1)
+        return lock is not None and lock._is_owned()
+
+    class Devs(dict):
+        def __getitem__(self, key):
+            owned.append(lock_owned())
+            return dev
+    monkeypatch.setattr(MOD.indigo, "devices", Devs())
+    refresh = []
+    dev.stateListOrDisplayStateIdChanged = lambda: refresh.append(lock_owned())
+    p._show_sensors(1, [{"key": "temperature", "value": 30.0, "uiValue": "30.0 degrees"}])
+    assert owned[0] is True, "the props are read with the lock held"
+    assert refresh == [False], "the state list refresh runs with the lock free"

@@ -1843,18 +1843,33 @@ class Plugin(indigo.PluginBase):
     def _show_sensors(self, dev_id, items):
         """1.10.1: the Shelly has given a first reading for a sensor state the
         device does not show yet. Record it in the props, have Indigo add the
-        state, then write the reading. Run outside the device's lock (a state
-        list refresh may wait for Indigo's main thread). Said once per sensor,
-        as the props remember it from then on."""
-        try:
-            dev = indigo.devices[dev_id]
-        except Exception:
-            return
-        before = sensors_shown(getattr(dev, "pluginProps", {}))
-        new = {item["key"] for item in items} - before
+        state, then write the reading. Called outside the device's lock: it
+        takes the lock only to read and save the props, never for the state
+        list refresh, which may wait for Indigo's main thread. Said once per
+        sensor, as the props remember it from then on."""
+        # Audit of 1.10.1: read and save under the device's lock, so the
+        # start-up read and the poll loop finding the same new sensor at once
+        # save it and say it once. The state-list refresh stays outside it.
+        with self._dev_lock(dev_id):
+            try:
+                dev = indigo.devices[dev_id]
+            except Exception:
+                return
+            before = sensors_shown(getattr(dev, "pluginProps", {}))
+            new = {item["key"] for item in items} - before
+            if new:
+                both = before | new
+                try:
+                    self._update_props(dev, {SENSORS_PROP: ",".join(
+                        k for k in SENSOR_STATES if k in both)})
+                except Exception as exc:
+                    self._say_once(("show sensors", dev_id),
+                                   f"{dev.name}: the Shelly gave a reading for "
+                                   f"{sensor_words(new)}, but the device's settings could "
+                                   f"not be saved to show it ({exc}). It will try again "
+                                   f"at the next check.", level="WARNING")
+                    return
         if new:
-            both = before | new
-            self._update_props(dev, {SENSORS_PROP: ",".join(k for k in SENSOR_STATES if k in both)})
             try:
                 indigo.devices[dev_id].stateListOrDisplayStateIdChanged()
             except Exception as exc:
