@@ -4,9 +4,12 @@
 # Description: Shelly Gen 1 device integration for Indigo
 #              Supports: every relay of a Gen 1 Shelly (on/off + pulse, power and
 #              energy where the relay has its own meter), Shelly UNI ADC voltage
-# Author:      CliveS & Claude Fable 5.1; Claude Opus 5.5 (1.5.2 - 1.8.0); Claude Sonnet 5.5 (1.9.0)
-# Date:        10-12-2026
-# Version:     1.9.0
+# Author:      CliveS & Claude Fable 5.1; Claude Opus 5.5 (1.5.2 - 1.8.0, 1.10.0); Claude Sonnet 5.5 (1.9.0)
+# Date:        17-12-2026
+# Version:     1.10.0
+#
+# v1.10.0 (17-12-2026): deep review fixes (commands never resent after a lost reply)
+#   and the chosen rival features. Full history: docs/changelog.md.
 #
 # v1.9.0 (10-12-2026): WAVE 2 OF THE COMPETITOR REVIEW. A password for protected
 #   Shellys (HTTP Basic, from IndigoSecrets (SHELLY_GEN1_USERNAME and SHELLY_GEN1_PASSWORD) or

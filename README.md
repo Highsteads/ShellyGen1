@@ -2,7 +2,7 @@
 
 **Switch and watch the older Shelly devices from Indigo, straight over your home network.**
 
-**Version:** 1.9.0 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later
+**Version:** 1.10.0 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later
 
 **[Read the full guide](https://highsteads.github.io/ShellyGen1/)** — setting up, what everything means, and what to do when something goes wrong.
 

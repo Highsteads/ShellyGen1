@@ -7,7 +7,7 @@ nav_order: 9
 
 The newest version is at the top.
 
-## 1.10.0
+## 1.10.0 — 17 December 2026
 
 New, read from the check the plugin already makes every 30 seconds, so nothing extra is asked of your Shellys. All of it was built from Shelly's own documents and is **not yet proven** on real hardware; see [Your devices](devices.md).
 
