@@ -6,8 +6,10 @@
 #              energy where the relay has its own meter), Shelly UNI ADC voltage
 # Author:      CliveS & Claude Fable 5.1; Claude Opus 5.5 (1.5.2 - 1.8.0, 1.10.0); Claude Sonnet 5.5 (1.9.0)
 # Date:        17-12-2026
-# Version:     1.10.0
+# Version:     1.10.1
 #
+# v1.10.1 (17-12-2026): Temperature and the probe states show only once the Shelly
+#                        has given a reading for them (a Shelly 1 showed Temperature 0)
 # v1.10.0 (17-12-2026): deep review fixes (commands never resent after a lost reply)
 #   and the chosen rival features. Full history: docs/changelog.md.
 #
@@ -376,6 +378,32 @@ def _probe_number(value):
     return None if out is None or out >= PROBE_INVALID else out
 
 
+def sensors_shown(props):
+    """1.10.1: the sensor states this device has been given a reading for."""
+    try:
+        raw = (props or {}).get(SENSORS_PROP, "")
+    except Exception:
+        return set()
+    return {k.strip() for k in str(raw or "").split(",") if k.strip() in SENSOR_STATES}
+
+
+def sensor_words(keys):
+    """'its temperature', 'probe 1 temperature', 'probe humidity', joined with 'and'."""
+    words = []
+    for key in SENSOR_STATES:
+        if key not in keys:
+            continue
+        if key == "temperature":
+            words.append("its own temperature")
+        elif key == "probeHumidity":
+            words.append("probe humidity")
+        else:
+            words.append(f"probe {key[-1]} temperature")
+    if len(words) < 2:
+        return "".join(words)
+    return ", ".join(words[:-1]) + " and " + words[-1]
+
+
 def probe_readings(status, limit):
     """(temperatures, humidity) from the add-on or UNI probes in /status
     (1.10.0). Shelly's Gen 1 docs: ext_temperature and ext_humidity are keyed
@@ -436,6 +464,13 @@ SQL_LOGGER_CHURN_STATES = ("lastUpdate", "uptime", "uptime.ui", "wifiRssi", "wif
 # 1.10.0: how many add-on or UNI temperature probes each kind of device shows.
 PROBES_RELAY = 3          # the Shelly 1 / 1PM add-on takes up to three DS18B20s
 PROBES_UNI   = 5          # the UNI takes up to five
+
+# 1.10.1: the sensor states a device shows only once its Shelly has given a
+# reading for them, so a Shelly 1 with no sensor fitted shows no Temperature of
+# 0. Which ones have been seen is kept in the device's props, SENSORS_PROP.
+SENSOR_STATES = ("temperature", "probeTemperature1", "probeTemperature2", "probeTemperature3",
+                 "probeTemperature4", "probeTemperature5", "probeHumidity")
+SENSORS_PROP  = "sensors_shown"
 
 
 import logging
@@ -1089,6 +1124,31 @@ class Plugin(indigo.PluginBase):
                 result.append((str(dev.id), dev.name))
         return result
 
+    def getDeviceStateList(self, dev):
+        """1.10.1: the declared states, less the sensor states this Shelly has
+        never given a reading for (a Shelly 1 has no temperature sensor, and
+        most have no probes). Built on a copy: the base hands back Indigo's own
+        cached list. Reads the props as the server holds them now, since the
+        object handed in can be one fetched before they were saved."""
+        base = super().getDeviceStateList(dev)
+        if getattr(dev, "deviceTypeId", "") not in ("shellyRelay", "shellyUniADC"):
+            return base
+        try:
+            current = indigo.devices[dev.id]
+        except Exception:
+            current = dev
+        shown = sensors_shown(getattr(current, "pluginProps", {}))
+        out = indigo.List()
+        for entry in base or []:
+            try:
+                key = entry["Key"]
+            except Exception:
+                key = None
+            if key in SENSOR_STATES and key not in shown:
+                continue
+            out.append(entry)
+        return out
+
     def deviceStartComm(self, dev):
         self.logger.debug(f"deviceStartComm: {dev.name}")
         # v1.6.0: a device made before a state was added to Devices.xml does not
@@ -1678,6 +1738,10 @@ class Plugin(indigo.PluginBase):
         kv, clears, events, commit = [], [], [], []
         dev_id, name = dev.id, dev.name
         first = dev_id not in self._inputs_seen
+        # 1.10.1: a sensor reading for a state this device does not show yet
+        # waits for _show_sensors, which adds the state and then writes it.
+        shown_sensors = sensors_shown(getattr(dev, "pluginProps", {}))
+        unshown = []
         commit.append(lambda: self._inputs_seen.add(dev_id))
 
         # Inputs: the switch or button wired to the Shelly, on or off.
@@ -1733,8 +1797,9 @@ class Plugin(indigo.PluginBase):
                 and status["tmp"].get("is_valid", True) is not False:
             temp = _number(status["tmp"].get("tC"))
         if temp is not None:
-            kv.append({"key": "temperature", "value": round(temp, 1),
-                       "uiValue": f"{temp:.1f} degrees"})
+            item = {"key": "temperature", "value": round(temp, 1),
+                    "uiValue": f"{temp:.1f} degrees"}
+            (kv if "temperature" in shown_sensors else unshown).append(item)
 
         # Firmware, and a new version waiting (once for each new version).
         update = status.get("update")
@@ -1762,12 +1827,49 @@ class Plugin(indigo.PluginBase):
             values.append(("probeHumidity", humidity, "%"))
             for key, value, unit in values:
                 if value is not None:
-                    kv.append({"key": key, "value": round(value, 1),
-                               "uiValue": f"{value:.1f}{unit}"})
-                    commit.append(lambda k=key: self._probes_seen.setdefault(dev_id, set()).add(k))
+                    item = {"key": key, "value": round(value, 1),
+                            "uiValue": f"{value:.1f}{unit}"}
+                    if key in shown_sensors:
+                        kv.append(item)
+                        commit.append(lambda k=key: self._probes_seen.setdefault(dev_id, set()).add(k))
+                    else:
+                        unshown.append(item)
                 elif key in shown:
                     clears.append({"key": key, "value": "", "uiValue": ""})
+        if unshown:
+            events.append(lambda items=unshown: self._show_sensors(dev_id, items))
         return kv, clears, events, commit
+
+    def _show_sensors(self, dev_id, items):
+        """1.10.1: the Shelly has given a first reading for a sensor state the
+        device does not show yet. Record it in the props, have Indigo add the
+        state, then write the reading. Run outside the device's lock (a state
+        list refresh may wait for Indigo's main thread). Said once per sensor,
+        as the props remember it from then on."""
+        try:
+            dev = indigo.devices[dev_id]
+        except Exception:
+            return
+        before = sensors_shown(getattr(dev, "pluginProps", {}))
+        new = {item["key"] for item in items} - before
+        if new:
+            both = before | new
+            self._update_props(dev, {SENSORS_PROP: ",".join(k for k in SENSOR_STATES if k in both)})
+            try:
+                indigo.devices[dev_id].stateListOrDisplayStateIdChanged()
+            except Exception as exc:
+                self.logger.debug(f"{dev.name}: state list refresh: {exc}")
+            log(f"{dev.name}: the Shelly gave a reading for {sensor_words(new)}, "
+                f"so the device now shows {'it' if len(new) == 1 else 'them'}.")
+        try:
+            dev = indigo.devices[dev_id]
+            dev.updateStatesOnServer(list(items), clearErrorState=False)
+        except Exception as exc:
+            self.logger.debug(f"{getattr(dev, 'name', dev_id)}: first sensor reading: {exc}")
+            return
+        probes = {item["key"] for item in items if item["key"].startswith("probe")}
+        if probes:
+            self._probes_seen.setdefault(dev_id, set()).update(probes)
 
     def _write_about_shelly(self, dev, about):
         """Write what _shelly_states found, in calls of their own, and return

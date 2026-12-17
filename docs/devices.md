@@ -47,9 +47,9 @@ New in 1.10.0. These come from the same check the plugin already makes every 30 
 |---|---|
 | **Wi-Fi dBm** and **Wi-Fi Signal** | How strongly the Shelly hears your Wi-Fi, in dBm, and in words: **good** (-67 or better), **fair** (down to -75) or **weak** (below that, where a small device starts to drop out). |
 | **Running For** | How long since the Shelly last started, such as "about 3 days". When it goes back, the Shelly has restarted and the **Shelly Restarted** trigger runs. The Event Log stays quiet about it (the plugin's own debug log has a line), so a Shelly in a car that comes home each day adds nothing. It never runs on the first check after the plugin starts. |
-| **Temperature** | The Shelly's own temperature in degrees C, on a model that measures it (1PM, 1L, 2.5, Plug S). |
+| **Temperature** | The Shelly's own temperature in degrees C, on a model that measures it (1PM, 1L, 2.5, Plug S). It appears on the device the first time the Shelly gives a reading, so a Shelly 1, which has no temperature sensor, never shows it. |
 | **Firmware**, **Update Waiting** and **New Firmware** | The firmware the Shelly runs, whether Shelly has a newer one for it, and which. When a new version first appears, the log says so once and the **Firmware Update Available** trigger runs. |
-| **Probe 1 Temperature** to **Probe 3 Temperature**, and **Humidity** | From the temperature add-on: up to three DS18B20 probes, or one DHT22 for temperature and humidity. A probe the Shelly cannot read, or one that has been taken off, shows blank rather than its last reading. |
+| **Probe 1 Temperature** to **Probe 3 Temperature**, and **Humidity** | From the temperature add-on: up to three DS18B20 probes, or one DHT22 for temperature and humidity. Each one appears the first time the Shelly gives a reading for it, so a Shelly with no add-on shows none of them. A probe the Shelly cannot read, or one that has been taken off while the plugin is running, then shows blank rather than its last reading. |
 
 SQL Logger skips **Running For** and **Wi-Fi dBm**, and the words shown for each, which change at almost every check and would fill the history for no benefit.
 
@@ -106,7 +106,7 @@ What it shows in Indigo:
 | **Last Update** | The date and time of the last reading, such as `27-09-2026 09:15:04`. If the Shelly is away — the car is out, say — this tells you how old the voltage is. |
 | **Input 1** and **Input 2** | Whether each of the UNI's two inputs is on or off at the last check. |
 | **Wi-Fi**, **Running For**, **Firmware** | As on a relay. See [What a Shelly says about itself](#what-a-shelly-says-about-itself). |
-| **Probe 1 Temperature** to **Probe 5 Temperature**, and **Humidity** | A UNI takes up to five DS18B20 probes, or one DHT22. Blank when there is no reading. |
+| **Probe 1 Temperature** to **Probe 5 Temperature**, and **Humidity** | A UNI takes up to five DS18B20 probes, or one DHT22. Each one appears the first time the UNI gives a reading for it, and is blank when that reading stops. |
 
 The inputs, Wi-Fi, running time, firmware and probes are new in 1.10.0 and **Built from the documents, not yet proven**. The shape of the inputs matches a reading from my own UNI, but I have not seen one change.
 

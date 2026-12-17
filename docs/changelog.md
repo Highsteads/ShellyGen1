@@ -7,6 +7,10 @@ nav_order: 9
 
 The newest version is at the top.
 
+## 1.10.1 — 17 December 2026
+
+- **Temperature and the probe readings now appear only on a Shelly that has them.** In 1.10.0 every relay and UNI device showed Temperature and the probe readings, and a Shelly with no sensor showed them as 0, which looked like a real reading. Now each one appears on the device the first time the Shelly gives a reading for it, and the Event Log says so once. A Shelly 1 with no add-on shows none of them. Nothing else changes.
+
 ## 1.10.0 — 17 December 2026
 
 New, read from the check the plugin already makes every 30 seconds, so nothing extra is asked of your Shellys. All of it was built from Shelly's own documents and is **not yet proven** on real hardware; see [Your devices](devices.md).

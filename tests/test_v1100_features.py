@@ -98,6 +98,12 @@ def _relay(ch=0, **props):
     return RelayDev(1, "Workshop", ip=IP, props={"mac_address": MAC, "channel": str(ch), **props})
 
 
+def _shown(ch=0):
+    """A relay whose Shelly has already given every sensor reading (1.10.1),
+    so its sensor states are written in the details call like the rest."""
+    return _relay(ch, sensors_shown=",".join(MOD.SENSOR_STATES))
+
+
 def _keys(dev):
     return [k["key"] for k in dev.batches[-1]]
 
@@ -105,7 +111,7 @@ def _keys(dev):
 # ── 1. input state and Input Changed ─────────────────────────────────────────
 
 def test_a_relays_input_and_the_addon_switch_become_states(monkeypatch, logged, fired):
-    p, dev = _p(), _relay()
+    p, dev = _p(), _shown()
     _read(monkeypatch, p, dev, DOC_1PM_STATUS)
     assert dev.states["input"] is False and dev.states["externalSwitch"] is True
     assert len(dev.batches) == 2, "the relay's own write, then the Shelly's details"
@@ -184,7 +190,7 @@ def test_the_wifi_signal_in_words(rssi, words):
 
 
 def test_the_wifi_signal_is_written(monkeypatch, logged):
-    p, dev = _p(), _relay()
+    p, dev = _p(), _shown()
     _read(monkeypatch, p, dev, DOC_1PM_STATUS)
     assert dev.states["wifiRssi"] == -54 and dev.states["wifiSignal"] == "good"
     assert [k for k in dev.batches[-1] if k["key"] == "wifiRssi"][0]["uiValue"] == "-54 dBm"
@@ -250,16 +256,16 @@ def test_the_shellys_temperature_is_read(monkeypatch, logged):
 
 
 def test_the_temperature_reads_the_top_level_figure_first():
-    kv, _c, _e, _j = _p()._shelly_states(_relay(), {"temperature": 30.04,
+    kv, _c, _e, _j = _p()._shelly_states(_shown(), {"temperature": 30.04,
                                                     "tmp": {"tC": 99.0, "is_valid": True}})
     assert kv == [{"key": "temperature", "value": 30.0, "uiValue": "30.0 degrees"}]
 
 
 def test_the_temperature_falls_back_to_tmp_and_skips_an_invalid_one():
-    p, dev = _p(), _relay()
+    p, dev = _p(), _shown()
     kv = p._shelly_states(dev, {"tmp": {"tC": 41.26, "is_valid": True}})[0]
     assert kv == [{"key": "temperature", "value": 41.3, "uiValue": "41.3 degrees"}]
-    assert p._shelly_states(_relay(), {"tmp": {"tC": 41.0, "is_valid": False}})[0] == []
+    assert p._shelly_states(_shown(), {"tmp": {"tC": 41.0, "is_valid": False}})[0] == []
 
 
 # ── 5. firmware ──────────────────────────────────────────────────────────────
